@@ -24,6 +24,20 @@ use tokio::{
 const MAX_PIXELS: usize = 8_388_608;
 const JPEG_CAP: usize = 64 * 1024 * 1024;
 
+#[derive(Debug, PartialEq, Eq)]
+enum ReaderAccess {
+    Available,
+    Withheld,
+}
+
+fn reader_access(reply: &[u8]) -> Result<ReaderAccess> {
+    match reply {
+        b"handle-available\n" => Ok(ReaderAccess::Available),
+        b"handle-withheld\n" => Ok(ReaderAccess::Withheld),
+        _ => bail!("VKMS 权限检查响应无效；未请求提权"),
+    }
+}
+
 struct Mapping {
     ptr: NonNull<u8>,
     len: usize,
@@ -142,7 +156,46 @@ impl Source {
                 .transpose()?,
         })
     }
-    pub async fn start(&mut self, root: &Path, stop: &Stop) -> Result<()> {
+    pub(crate) async fn start_preferred(
+        &mut self,
+        root: &Path,
+        stop: &Stop,
+        broker: Option<&mut crate::reader_broker::ReaderBroker>,
+    ) -> Result<()> {
+        if !self.settings.elevate {
+            return self.start(root, stop).await;
+        }
+        #[cfg(feature = "frame-diagnostics")]
+        ensure!(self.diagnostic.is_none(), "独立诊断读取器不支持提权");
+        let args = [
+            "--check-access".into(),
+            self.settings.device.clone(),
+            self.settings.connector.to_string(),
+        ];
+        let reply =
+            crate::process::run(&root.join("vkms-read"), &args, Duration::from_secs(4), stop)
+                .await
+                .context("无法检查所选 VKMS 的帧缓冲访问权限；未请求提权")?;
+        stop.check()?;
+        match reader_access(&reply)? {
+            ReaderAccess::Available => self.start_with_authorization(root, stop, false).await,
+            ReaderAccess::Withheld => match broker {
+                Some(broker) => self.start_brokered(root, stop, broker).await,
+                None => self.start_with_authorization(root, stop, true).await,
+            },
+        }
+    }
+
+    pub(crate) async fn start(&mut self, root: &Path, stop: &Stop) -> Result<()> {
+        self.start_with_authorization(root, stop, false).await
+    }
+
+    async fn start_with_authorization(
+        &mut self,
+        root: &Path,
+        stop: &Stop,
+        authorize: bool,
+    ) -> Result<()> {
         stop.check()?;
         ensure!(
             self.helper.is_none() && !self.failed,
@@ -160,7 +213,7 @@ impl Source {
         } else {
             helper_path
         };
-        let mut command = if self.settings.elevate {
+        let mut command = if authorize {
             // Do not elevate a helper under an editable checkout or AppImage mount.
             #[cfg(feature = "frame-diagnostics")]
             ensure!(self.diagnostic.is_none(), "独立诊断读取器不支持提权");
@@ -540,6 +593,26 @@ fn validate_raw_header(h: &[u8; 16], width: u32, height: u32) -> Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn only_exact_access_results_can_select_a_reader() {
+        assert_eq!(
+            reader_access(b"handle-available\n").unwrap(),
+            ReaderAccess::Available
+        );
+        assert_eq!(
+            reader_access(b"handle-withheld\n").unwrap(),
+            ReaderAccess::Withheld
+        );
+        for reply in [
+            b"".as_slice(),
+            b"handle-withheld",
+            b"handle-withheld\nextra",
+            b"permission denied\n",
+        ] {
+            assert!(reader_access(reply).is_err());
+        }
+    }
     #[cfg(feature = "frame-diagnostics")]
     #[test]
     fn cursor_stage_fixture_and_wire_validation() {
@@ -638,6 +711,43 @@ pub(crate) mod tests {
             ..Settings::default()
         }
     }
+    #[tokio::test]
+    async fn ordinary_reader_wins_even_when_fallback_is_allowed() {
+        let fixture = Fixture::new();
+        let stop = Stop::default();
+        let mut settings = settings(1, "socket");
+        settings.elevate = true;
+        let mut source = Source::new(&settings, 64, 32).unwrap();
+        let mut broker = crate::reader_broker::ReaderBroker::default();
+        source
+            .start_preferred(&fixture.0, &stop, Some(&mut broker))
+            .await
+            .unwrap();
+        let jpeg = source
+            .next(64, 32, Duration::from_secs(2), &stop)
+            .await
+            .unwrap();
+        assert!(jpeg.starts_with(&[0xff, 0xd8]));
+        source.close().await.unwrap();
+        broker.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unsuccessful_or_unknown_probe_does_not_start_capture() {
+        let fixture = Fixture::new();
+        for (mode, expected) in [(2, "响应无效"), (3, "无法检查")] {
+            let mut settings = settings(mode, "socket");
+            settings.elevate = true;
+            let mut source = Source::new(&settings, 64, 32).unwrap();
+            let error = source
+                .start_preferred(&fixture.0, &Stop::default(), None)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(expected));
+            assert!(source.raw.is_none() && source.helper.is_none());
+        }
+    }
+
     #[tokio::test]
     #[ignore = "explicit offline performance measurement; run in release mode"]
     async fn socket_staging_abba() {

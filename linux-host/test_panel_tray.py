@@ -23,11 +23,11 @@ class AutoCommandTests(unittest.TestCase):
         controller = PanelController()
         with patch.object(controller, 'launch') as launch:
             controller.start_auto('1920x1080', '1.25')
-            controller.start_auto('2360x1640', '1.5', elevate=True)
+            controller.start_auto('2360x1640', '1.5', elevate=True, single_touch=True)
         self.assertEqual([call.args[0] for call in launch.call_args_list], [
             [str(ROOT / 'xdisplay-backend'), 'auto', '--confirm', '--resolution', '1920x1080', '--scale', '1.25'],
             [str(ROOT / 'xdisplay-backend'), 'auto', '--confirm', '--resolution', '2360x1640', '--scale', '1.5',
-             '--elevate'],
+             '--elevate', '--single-touch'],
         ])
 
     def test_invalid_auto_settings_do_not_launch(self):
@@ -154,6 +154,22 @@ def exercise_gtk_lifecycle():
 
     controller = window.controller
     assert window.elevate.get_active()
+    assert window.single_touch.get_active() and window.single_touch.get_sensitive()
+    window.devices = [{'device_id': 1}]
+    window.outputs = [{'device': '/dev/dri/card2', 'connector': 54}]
+    window.device_row.set_selected(0)
+    window.output_row.set_selected(0)
+    with patch('panel.Gtk.AlertDialog') as alert, patch.object(controller, 'start') as start:
+        dialog = alert.return_value
+        dialog.choose_finish.return_value = 1
+        for enabled in (True, False):
+            window.single_touch.set_active(enabled)
+            window.confirm_start()
+            assert not window.single_touch.get_sensitive()
+            dialog.choose.call_args.args[2](dialog, None)
+            assert start.call_args.args[0].single_touch is enabled
+    window.cleanup_after_child = False
+    window.single_touch.set_active(True)
     window.tray._set_ready(True, '')
     window.close()
     assert not window.get_visible() and not window.closing and not controller.stop_requested
@@ -175,7 +191,8 @@ def exercise_gtk_lifecycle():
         window.confirm_auto()
         answer = dialog.choose.call_args.args[2]
         answer(dialog, None)
-        start.assert_called_once_with('2360x1640', '1.5', elevate=True)
+        start.assert_called_once_with('2360x1640', '1.5', elevate=True, single_touch=True)
+        assert not window.single_touch.get_sensitive()
 
     controller.busy = True
     window.close()

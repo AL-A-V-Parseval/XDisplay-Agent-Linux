@@ -143,6 +143,16 @@ struct private_frame {
     size_t capacity;
 };
 
+static int framebuffer_layout_supported(drmModeFB2Ptr fb) {
+    return fb && fb->pixel_format == DRM_FORMAT_XRGB8888 && fb->modifier == DRM_FORMAT_MOD_LINEAR &&
+        fb->offsets[0] == 0 && fb->width >= 16 && fb->height >= 16 &&
+        fb->width <= 4096 && fb->height <= 4096 && (uint64_t)fb->width * fb->height <= 8388608 &&
+        fb->pitches[0] >= fb->width * 4 && fb->pitches[0] <= 32768 &&
+        (uint64_t)fb->pitches[0] * fb->height <= 64 * 1024 * 1024 &&
+        !fb->pitches[1] && !fb->pitches[2] && !fb->pitches[3] &&
+        !fb->handles[1] && !fb->handles[2] && !fb->handles[3];
+}
+
 static int get_frame(int fd, uint32_t connector_id, struct private_frame *buffer,
                      struct raw_slot *slot, uint32_t stage_frame, int output_fd) {
     struct cursor_stage stage = {0};
@@ -163,13 +173,8 @@ static int get_frame(int fd, uint32_t connector_id, struct private_frame *buffer
     crtc = enc ? drmModeGetCrtc(fd, enc->crtc_id) : NULL;
     if (!crtc || !crtc->mode_valid || !crtc->buffer_id) goto cleanup;
     fb = drmModeGetFB2(fd, crtc->buffer_id);
-    if (!fb || !fb->handles[0] || fb->handles[1] || fb->handles[2] || fb->handles[3]) goto cleanup;
-    if (fb->pixel_format != DRM_FORMAT_XRGB8888 || fb->modifier != DRM_FORMAT_MOD_LINEAR ||
-        fb->offsets[0] != 0 || fb->width < 16 || fb->height < 16 ||
-        fb->width > 4096 || fb->height > 4096 || (uint64_t)fb->width * fb->height > 8388608 ||
-        fb->pitches[0] < fb->width * 4 || fb->pitches[0] > 32768) goto cleanup;
+    if (!framebuffer_layout_supported(fb) || !fb->handles[0]) goto cleanup;
     length = (size_t)fb->pitches[0] * fb->height;
-    if (length > 64 * 1024 * 1024) goto cleanup;
     if (drmPrimeHandleToFD(fd, fb->handles[0], DRM_CLOEXEC, &dmafd)) goto cleanup;
     mapping = mmap(NULL, length, PROT_READ, MAP_SHARED, dmafd, 0);
     if (mapping == MAP_FAILED) goto cleanup;
@@ -342,7 +347,41 @@ static uint32_t number(const char *s, uint32_t maximum) {
     unsigned long v = strtoul(s, NULL, 10);
     return errno || !v || v > maximum ? 0 : (uint32_t)v;
 }
+/* A successful result describes handle availability only; no export or pixel read. */
+static int check_access(const char *path, uint32_t connector_id) {
+    alarm(3);
+    int fd = open_vkms(path);
+    if (fd < 0) return 1;
+    drmModeConnectorPtr c = drmModeGetConnector(fd, connector_id);
+    drmModeEncoderPtr enc = NULL;
+    drmModeCrtcPtr crtc = NULL;
+    drmModeFB2Ptr fb = NULL;
+    int result = 1;
+    if (!c || c->connector_type != DRM_MODE_CONNECTOR_VIRTUAL ||
+        c->connection != DRM_MODE_CONNECTED || !c->encoder_id) goto done;
+    enc = drmModeGetEncoder(fd, c->encoder_id);
+    crtc = enc ? drmModeGetCrtc(fd, enc->crtc_id) : NULL;
+    if (!crtc || !crtc->mode_valid || !crtc->buffer_id) goto done;
+    fb = drmModeGetFB2(fd, crtc->buffer_id);
+    if (!framebuffer_layout_supported(fb)) goto done;
+    result = puts(fb->handles[0] ? "handle-available" : "handle-withheld") < 0;
+done:
+    release_fb(fd, fb);
+    if (crtc) drmModeFreeCrtc(crtc);
+    if (enc) drmModeFreeEncoder(enc);
+    if (c) drmModeFreeConnector(c);
+    close(fd);
+    return result;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 4 && !strcmp(argv[1], "--check-access")) {
+        const char *prefix = "/dev/dri/card";
+        if (strncmp(argv[2], prefix, 13) || !argv[2][13] ||
+            strspn(argv[2] + 13, "0123456789") != strlen(argv[2] + 13)) return 2;
+        uint32_t id = number(argv[3], UINT32_MAX);
+        return id ? check_access(argv[2], id) : 2;
+    }
     if (argc == 2 && !strcmp(argv[1], "--broker-v1")) return broker();
     int shared = argc == 5 && !strcmp(argv[4], "--shared-slot");
 #ifdef ENABLE_CURSOR_STAGE_PROBE

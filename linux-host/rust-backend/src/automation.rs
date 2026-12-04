@@ -7,16 +7,19 @@ use std::{path::Path, time::Duration};
 pub struct Options {
     mode: output::DisplayMode,
     elevate: bool,
+    single_touch: bool,
 }
 
 impl Options {
     pub fn parse(args: &[String]) -> Result<Self> {
         let (mut confirm, mut elevate, mut resolution, mut scale) = (false, false, None, None);
+        let mut single_touch = false;
         let mut args = args.iter().map(String::as_str);
         while let Some(key) = args.next() {
             match key {
                 "--confirm" if !confirm => confirm = true,
                 "--elevate" if !elevate => elevate = true,
+                "--single-touch" if !single_touch => single_touch = true,
                 "--resolution" if resolution.is_none() => {
                     resolution = Some(args.next().context("缺少分辨率")?)
                 }
@@ -29,7 +32,11 @@ impl Options {
             resolution.context("缺少分辨率")?,
             scale.context("缺少缩放倍率")?,
         )?;
-        Ok(Self { mode, elevate })
+        Ok(Self {
+            mode,
+            elevate,
+            single_touch,
+        })
     }
 }
 
@@ -143,6 +150,7 @@ async fn connect_and_stream(
         socket_reuse_staging: true,
         socket_skip_expired_wait: true,
         elevate: options.elevate,
+        single_touch: options.single_touch,
         continuous: true,
         ..Settings::default()
     };
@@ -177,6 +185,22 @@ mod tests {
             parse(&[&args[..], &["--confirm", "--transport", "socket-direct"]].concat()).is_err()
         );
     }
+    #[test]
+    fn auto_single_touch_requires_an_explicit_flag() {
+        let parse = |tail: &[&str]| {
+            Options::parse(
+                &["--confirm", "--resolution", "2360x1640", "--scale", "1.5"]
+                    .into_iter()
+                    .chain(tail.iter().copied())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert!(!parse(&[]).unwrap().single_touch);
+        assert!(parse(&["--single-touch"]).unwrap().single_touch);
+        assert!(parse(&["--single-touch", "--single-touch"]).is_err());
+    }
+
     #[test]
     fn only_single_usb_device_is_selected() {
         let usb = json!({"device_id":1,"connection_type":"USB"});

@@ -131,7 +131,7 @@ class PanelWindow(Adw.ApplicationWindow):
             virtual.add(row)
         content.append(virtual)
 
-        settings = Adw.PreferencesGroup(title='手动测试画面', description='JPEG · 原始分辨率 · 4:2:0 · 不启用触控或预览')
+        settings = Adw.PreferencesGroup(title='手动测试画面', description='JPEG · 原始分辨率 · 4:2:0 · 无画面预览')
         self.quality = self.combo('画质', ['Q75 · 标准', 'Q85 · 清晰', 'Q90 · 更清晰'], 1)
         self.rate = self.combo('目标帧率', ['30 fps', '60 fps'], 1)
         self.transport = self.combo('原始帧传输', ['Socket', 'Socket Direct'], int(self.diagnostic_dir is not None))
@@ -139,6 +139,13 @@ class PanelWindow(Adw.ApplicationWindow):
         for row in (self.quality, self.rate, self.transport):
             settings.add(row)
         content.append(settings)
+
+        inputs = Adw.PreferencesGroup(title='iPad 输入', description='适用于手动测试和自动连接。')
+        self.single_touch = Adw.SwitchRow(title='单点触控（实验性）',
+            subtitle='将点按和单指拖动转为左键操作；仅支持 Virtual-1。')
+        self.single_touch.set_active(self.diagnostic_dir is None)
+        inputs.add(self.single_touch)
+        content.append(inputs)
 
         stats = Adw.PreferencesGroup(title='会话状态', description='不传输视频帧给界面；运行时每秒最多更新一次统计。')
         grid = Gtk.Grid(column_spacing=24, row_spacing=8, column_homogeneous=True,
@@ -151,7 +158,7 @@ class PanelWindow(Adw.ApplicationWindow):
 
         advanced = Adw.PreferencesGroup(title='安全与限制')
         self.elevate = Adw.SwitchRow(title='临时授权 VKMS 读取器',
-                                    subtitle='默认开启，仍需系统授权；GTK 界面和 Rust 后端均不提权。')
+                                    subtitle='默认允许按需授权；先检查普通用户权限，GTK 界面和 Rust 后端均不提权。')
         self.elevate.set_active(True)
         advanced.add(self.elevate)
         limit = Adw.ActionRow(title='开发版有界测试', subtitle='每次最多 300 帧或 15 秒会话；准备及清理时间另计。')
@@ -220,6 +227,7 @@ class PanelWindow(Adw.ApplicationWindow):
         busy = self.controller.busy or self.auto_active or self.confirming or self.closing
         for row in (self.device_row, self.output_row, self.quality, self.rate, self.transport, self.elevate):
             row.set_sensitive(not busy)
+        self.single_touch.set_sensitive(not busy and not self.preview and self.diagnostic_dir is None)
         self.refresh.set_sensitive(not busy and not self.preview)
         self.create_output_button.set_sensitive(not busy and not self.preview and self.diagnostic_dir is None)
         has_output = self.output_row.get_selected() < len(self.outputs)
@@ -271,12 +279,14 @@ class PanelWindow(Adw.ApplicationWindow):
         resolution = OUTPUT_RESOLUTIONS[self.resolution.get_selected()]
         scale = OUTPUT_SCALES[self.output_scale.get_selected()]
         elevate = self.elevate.get_active()
+        single_touch = self.single_touch.get_active()
         self.confirming = True
         self.update_controls()
         dialog = Gtk.AlertDialog(message='启用自动连接？',
             detail=f'检测到单一 USB 设备且可连接 iPad App 时，将临时配置独立 VKMS 输出为 {resolution.replace("x", "×")}、'
                    f'60 Hz、缩放 {scale}×，并在 iPad App 就绪后持续传屏。'
-                   '\n\n仅使用 Socket · Q85 · 60 fps；不采集物理屏幕、不注入触控，不保存画面。'
+                   '\n\n仅使用 Socket · Q85 · 60 fps；不采集物理屏幕，不保存画面。'
+                   f'\n单点触控：{"开启（仅 Virtual-1，点按和左键拖动）" if single_touch else "关闭"}。'
                    '\n关闭窗口只会收起到托盘。请用托盘或控制面板暂停或退出。'
                    '\n系统可能请求 VKMS 设置授权。' + ('\n读取器也可能请求临时授权。' if elevate else ''),
             buttons=['取消', '启用'], cancel_button=0, default_button=0)
@@ -285,7 +295,7 @@ class PanelWindow(Adw.ApplicationWindow):
             self.confirming = False
             try:
                 if obj.choose_finish(result) == 1 and not self.closing and self.tray.ready:
-                    self.controller.start_auto(resolution, scale, elevate=elevate)
+                    self.controller.start_auto(resolution, scale, elevate=elevate, single_touch=single_touch)
                     self.auto_active = True
                     self.had_error = False
                     self.clean = False
@@ -410,7 +420,8 @@ class PanelWindow(Adw.ApplicationWindow):
                 device_id=device['device_id'], quality=(75, 85, 90)[self.quality.get_selected()],
                 fps=(30, 60)[self.rate.get_selected()],
                 transport=TRANSPORTS[self.transport.get_selected()],
-                elevate=self.elevate.get_active()).validate()
+                elevate=self.elevate.get_active(),
+                single_touch=self.diagnostic_dir is None and self.single_touch.get_active()).validate()
         except (ValueError, IndexError):
             self.log('请选择有效的设备与输出。')
             return
@@ -427,8 +438,9 @@ class PanelWindow(Adw.ApplicationWindow):
         dialog = Gtk.AlertDialog(message='开始一次虚拟输出传屏测试？',
             detail=f'仅采集 {settings.device} / 连接器 {settings.connector}，'
                    f'原分辨率、Q{settings.quality}、目标 {settings.fps} fps。\n\n'
-                   f'最多 300 帧或 15 秒会话；不采集物理屏幕、不注入触控。{saving}'
-                   '准备和清理可能更久。' + ('\n将请求系统临时授权 C 读取器。' if settings.elevate else ''),
+                   f'最多 300 帧或 15 秒会话；不采集物理屏幕。{saving}\n'
+                   f'单点触控：{"开启（仅 Virtual-1，点按和左键拖动）" if settings.single_touch else "关闭"}。\n'
+                   '准备和清理可能更久。' + ('\n仅当内核未提供帧缓冲句柄时请求临时授权。' if settings.elevate else ''),
             buttons=['取消', '开始测试'], cancel_button=0, default_button=0)
         def answered(obj, result):
             self.confirming = False

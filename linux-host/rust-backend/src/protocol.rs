@@ -95,6 +95,14 @@ impl Protocol {
             .collect())
     }
 
+    pub(crate) fn pointer_words(&self, tag: u8, body: &[u8]) -> Result<Option<[u32; 3]>> {
+        if !self.streaming || !matches!(tag, 3 | 7) || body.len() != 12 {
+            return Ok(None);
+        }
+        let words = self.words(body, 3)?;
+        Ok(matches!(words[0], 5 | 6 | 10).then(|| [words[0], words[1], words[2]]))
+    }
+
     pub fn handle(&mut self, tag: u8, body: &[u8]) -> Result<Vec<Vec<u8>>> {
         ensure!(body.len() <= MAX_BODY, "oversized XDisplay body");
         match tag {
@@ -145,7 +153,7 @@ impl Protocol {
                     }
                     _ => {} // Unknown numeric controls are observed but never injected.
                 }
-                // Recognized input is validated, then discarded: no injection path.
+                // Validation has no side effects. Only an opt-in session extracts pointer words.
             }
             _ => bail!("unsupported incoming tag {tag}"),
         }
@@ -202,6 +210,28 @@ mod tests {
                         .is_empty()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn pointer_accepts_only_three_single_point_words_after_start() {
+        for big in [false, true] {
+            let mut p = Protocol::default();
+            if big {
+                p.handle(4, &[]).unwrap();
+            }
+            let tag = if big { 7 } else { 3 };
+            let body = words(big, &[5, 23, 42]);
+            assert_eq!(p.pointer_words(tag, &body).unwrap(), None);
+            p.streaming = true;
+            assert_eq!(p.pointer_words(tag, &body).unwrap(), Some([5, 23, 42]));
+            for kind in [4, 8, 9, 11, 12, 13, 14, 15, 16, 17, 0x70, 0x71] {
+                assert_eq!(
+                    p.pointer_words(tag, &words(big, &[kind, 23, 42])).unwrap(),
+                    None
+                );
+            }
+            assert_eq!(p.pointer_words(tag, &body[..8]).unwrap(), None);
         }
     }
 

@@ -101,15 +101,8 @@ pub async fn stream_with_tunnel(
         );
     }
     let result = async {
-        emit(json!({"event":"phase","phase":"preparing"}));
-        let first = if settings.continuous {
-            Vec::new() // No frame capture or authorization until the App handshake succeeds.
-        } else {
-            source.start(root, stop).await?;
-            source
-                .next(width, height, Duration::from_secs(65), stop)
-                .await?
-        };
+        // Neither manual nor automatic mode prepares pixels or asks for reader
+        // authorization until the receiver has completed the handshake.
         emit(json!({"event":"phase","phase":"waiting"}));
         let tunnel = match tunnel {
             Some(tunnel) => tunnel,
@@ -118,7 +111,7 @@ pub async fn stream_with_tunnel(
         drive_inner(
             tunnel,
             &mut source,
-            first,
+            None,
             settings,
             stop,
             root,
@@ -217,13 +210,22 @@ async fn drive(
     settings: &Settings,
     stop: &Stop,
 ) -> Result<u32> {
-    drive_inner(tunnel, source, first, settings, stop, Path::new(""), None).await
+    drive_inner(
+        tunnel,
+        source,
+        Some(first),
+        settings,
+        stop,
+        Path::new(""),
+        None,
+    )
+    .await
 }
 
 async fn drive_inner(
     tunnel: UnixStream,
     source: &mut Source,
-    first: Vec<u8>,
+    first: Option<Vec<u8>>,
     settings: &Settings,
     stop: &Stop,
     root: &Path,
@@ -235,6 +237,11 @@ async fn drive_inner(
     let (tx, mut responses) = mpsc::channel::<Vec<u8>>(8);
     let (state_tx, mut state) = watch::channel(State::default());
     let receiver_stop = stop.clone();
+    let pointer_stop = Stop::default();
+    let input_stop = pointer_stop.clone();
+    let (input_tx, input_rx) = mpsc::channel(32);
+    let input_enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let receiver_input_enabled = input_enabled.clone();
     let receiver = tokio::spawn(async move {
         let mut status = State::default();
         let result: Result<()> = async {
@@ -250,6 +257,13 @@ async fn drive_inner(
                     let replies = p.handle(tag, &body)?;
                     status.order |= tag == 4;
                     status.ready = p.streaming;
+                    if receiver_input_enabled.load(std::sync::atomic::Ordering::Acquire)
+                        && let Some(event) = p.pointer_words(tag, &body)?
+                        && input_tx.try_send(event).is_err()
+                    {
+                        receiver_input_enabled.store(false, std::sync::atomic::Ordering::Release);
+                        input_stop.request();
+                    }
                     replies
                 };
                 state_tx.send_replace(status.clone());
@@ -264,6 +278,8 @@ async fn drive_inner(
             state_tx.send_replace(status);
         }
     });
+    let mut input_rx = Some(input_rx);
+    let mut pointer_worker = None;
     let mut drained = 0;
     let mut sending_started = None;
     let mut samples = Vec::with_capacity(if settings.socket_timing {
@@ -312,24 +328,21 @@ async fn drive_inner(
             source.size() == (width, height),
             "协商画布与虚拟输出不同；不会隐式缩放"
         );
-        let first = if settings.continuous {
+        let first = if let Some(prepared) = first {
+            prepared
+        } else {
             emit(json!({"event":"phase","phase":"preparing"}));
             tokio::select! {
                 value = async {
-                    match broker {
-                        Some(broker) => source.start_brokered(root, stop, broker).await,
-                        None => source.start(root, stop).await,
-                    }.map_err(source_failure)?;
+                    source.start_preferred(root, stop, broker).await.map_err(source_failure)?;
                     source.next(width, height, Duration::from_secs(65), stop).await.map_err(source_failure)
                 } => value?,
                 _ = failure(&mut state) => { check(&state, stop)?; bail!("receiver stopped"); },
                 _ = stop.wait() => return Err(Stop::error()),
             }
-        } else {
-            first
         };
         emit(
-            json!({"event":"phase","phase":"sending","width":width,"height":height,"input":"off","codec":"jpeg"}),
+            json!({"event":"phase","phase":"sending","width":width,"height":height,"input":if settings.single_touch {"single-point-opt-in"} else {"off"},"codec":"jpeg"}),
         );
         let started = Instant::now();
         sending_started = Some(started);
@@ -404,6 +417,31 @@ async fn drive_inner(
             }
             let frames = index + 1;
             drained = frames;
+            if frames == 1 && settings.single_touch {
+                let inputs = input_rx.take().unwrap();
+                let root = root.to_path_buf();
+                let (device, connector) = (settings.device.clone(), settings.connector);
+                let enabled = input_enabled.clone();
+                let stop = pointer_stop.clone();
+                pointer_worker = Some(tokio::spawn(async move {
+                    let result = crate::pointer::forward(
+                        &root,
+                        &device,
+                        connector,
+                        (width, height),
+                        inputs,
+                        &enabled,
+                        &stop,
+                    )
+                    .await;
+                    enabled.store(false, std::sync::atomic::Ordering::Release);
+                    if let Err(error) = result {
+                        emit(
+                            json!({"event":"auto_warning","message":format!("单点输入已关闭：{error}")}),
+                        );
+                    }
+                }));
+            }
             #[cfg(feature = "frame-diagnostics")]
             if settings.diagnostic_dir.is_some() && crate::diagnostic::Diagnostic::selected(frames)
             {
@@ -464,8 +502,12 @@ async fn drive_inner(
             "会话超时，尚未发送视频；请确认iPad App已打开"
         )),
     };
+    pointer_stop.request();
     receiver.abort();
     let _ = receiver.await;
+    if let Some(worker) = pointer_worker {
+        let _ = worker.await;
+    }
     let _ = timeout(Duration::from_secs(1), writer.shutdown()).await;
     if settings.socket_timing {
         let mut summary = timing_summary(&samples);
@@ -656,16 +698,7 @@ mod tests {
             peer_stop.request();
             images
         });
-        let result = drive_inner(
-            host,
-            &mut source,
-            Vec::new(),
-            &settings,
-            &stop,
-            &fixture.0,
-            None,
-        )
-        .await;
+        let result = drive_inner(host, &mut source, None, &settings, &stop, &fixture.0, None).await;
         source.close().await.unwrap();
         assert_eq!(remote.await.unwrap().len(), 306);
         assert!(source.encoded >= 306);

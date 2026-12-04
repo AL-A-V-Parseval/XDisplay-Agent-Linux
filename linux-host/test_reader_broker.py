@@ -61,6 +61,16 @@ class ReaderBrokerTests(unittest.TestCase):
                     capture(control, data, bytes(size))
                     self.assertEqual(process.wait(timeout=3), 2)
 
+    def test_access_probe_refuses_invalid_input_without_success_marker(self):
+        for device, connector, code in (('/dev/null', '1', 2),
+                                        ('/dev/dri/card0', '0', 2),
+                                        ('/dev/dri/card4294967295', '1', 1)):
+            with self.subTest(device=device, connector=connector):
+                result = subprocess.run([HELPER, '--check-access', device, connector],
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, code)
+                self.assertEqual(result.stdout, b'')
+
     def test_rejects_non_socket_control(self):
         result = subprocess.run([HELPER, '--broker-v1'], capture_output=True, timeout=3)
         self.assertEqual(result.returncode, 2)

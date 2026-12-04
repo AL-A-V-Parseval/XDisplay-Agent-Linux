@@ -6,7 +6,7 @@ A Linux host for using an iPad as a **wired, independent second display** with t
 
 - Linux with DRM/VKMS, a **niri** Wayland session, and an active `usbmuxd` service. The host does not start the service or pair the iPad for you.
 - Python 3 with PyGObject, GTK 4 (4.10 or newer), and libadwaita (1.4 or newer). Automatic mode needs a StatusNotifierItem tray host; manual mode does not.
-- To build: a current stable Rust toolchain with Cargo (tested with Rust 1.100), Make, a C compiler, `pkg-config`, and the development headers for libdrm and libturbojpeg.
+- To build: a current stable Rust toolchain with Cargo (tested with Rust 1.100), Make, a C compiler, `pkg-config`, and the development headers for libdrm, libwayland-client and libturbojpeg.
 - An iPad with the official Wired XDisplay app and a data-capable cable. Only connect one candidate USB device at a time. A graphical Polkit agent is needed if a VKMS operation requires temporary authorization.
 
 ## Release downloads (Linux x86_64)
@@ -17,7 +17,7 @@ Download from [GitHub Releases](https://github.com/AL-A-V-Parseval/XDisplay-Agen
 - **`.tar.gz`**: unpack it and run `./xdisplay-agent-linux` from the extracted directory.
 - **`.AppImage`**: `chmod +x XDisplay-Agent-Linux-*.AppImage`, then run the downloaded file. If FUSE is unavailable, pass `--appimage-extract-and-run`.
 
-The archive and AppImage use system Python/PyGObject, GTK/libadwaita, libdrm and libturbojpeg. On Ubuntu 24.04, install `python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 libdrm2 libturbojpeg0 pkexec kmod usbmuxd` with `apt`. Use `--check-runtime` to check the GUI and native dependencies without accessing hardware. When using temporary authorization, install the reader from the matching tar archive as described below; the portable formats do not install privileged components automatically.
+The archive and AppImage use system Python/PyGObject, GTK/libadwaita, libdrm and libturbojpeg. On Ubuntu 24.04, install `python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 libdrm2 libwayland-client0 libturbojpeg0 pkexec kmod usbmuxd` with `apt`. Use `--check-runtime` to check the GUI and native dependencies without accessing hardware. When using temporary authorization, install the reader from the matching tar archive as described below; the portable formats do not install privileged components automatically.
 
 ## Build and run
 
@@ -32,7 +32,7 @@ The build writes executable files only inside the checkout. Do not launch the pa
 2. Choose a virtual-output resolution and scale in the panel, then confirm automatic connection. The selected resolution must match the app's negotiated dimensions.
 3. Close the window to keep the session in the tray. Use the tray menu to reopen, pause, or quit. If the cable is unplugged, the backend releases its capture and encoding resources before waiting for reconnection.
 
-With a working tray host, closing the window hides it even when idle; use Quit in the tray menu or Ctrl+Q to exit. Without a tray host, closing the window exits normally. Temporary VKMS reader authorization is selected by default in the panel and can be turned off; Polkit authorization is still required when selected.
+With a working tray host, closing the window hides it even when idle; use Quit in the tray menu or Ctrl+Q to exit. Without a tray host, closing the window exits normally. The panel allows temporary VKMS reader authorization by default, but checks ordinary-user framebuffer access first. Only a valid selected VKMS framebuffer whose handle is withheld triggers Polkit; other probe errors fail without elevating. You can turn the fallback off.
 
 Manual mode can discover an existing VKMS output and run a bounded stream. The panel disables a virtual output it enabled when streaming ends or on explicit exit. Automatic mode does the same before waiting to reconnect. Previously enabled outputs are not disabled; the kernel module is not unloaded, and the last active desktop display is protected. The host rejects ambiguous USB or VKMS targets and does not install a service or configure login autostart.
 
@@ -46,11 +46,11 @@ sudo install -d -o root -g root -m 0755 /usr/lib/xdisplay-agent-linux
 sudo install -o root -g root -m 0755 linux-host/vkms-read /usr/lib/xdisplay-agent-linux/vkms-read
 ```
 
-After reopening the panel, start automatic connection. The first successful iPad handshake requests Polkit authorization; subsequent reconnections reuse the same helper. Disconnect closes DRM handles and releases frame buffers before output cleanup. Pausing, quitting, or ten minutes without a capture session ends the helper; the next connection may require authorization again. If VKMS is not loaded, loading it can require a separate authorization. Manual test mode still uses one reader per test. No password, reusable Polkit grant, or service is installed; the system copy is not setuid. Reinstall it when updating the helper.
+After reopening the panel, start automatic connection. After a successful iPad handshake, the app starts the Polkit helper only if the kernel withheld the framebuffer handle; subsequent reconnections can reuse the same helper when needed. The [Linux DRM API](https://docs.kernel.org/gpu/drm-uapi.html#c.DRM_IOCTL_MODE_GETFB2) normally withholds handles from clients that are neither DRM master nor privileged. Opening the DRM node (including via the `video` group) is not enough. The app does not take DRM master or change system authorization policy. Disconnect closes DRM handles and releases frame buffers before output cleanup. Pausing, quitting, or ten minutes without a capture session ends the helper; the next connection may require authorization again. If VKMS is not loaded, loading it can require a separate authorization. Manual test mode still uses one reader per test. No password, reusable Polkit grant, or service is installed; the system copy is not setuid. Reinstall it when updating the helper.
 
 ## Scope and testing
 
-JPEG video only; no H.264, touch injection, audio, or Android support in this repository. Continuous tray operation and reconnection are covered by offline tests; long-running real-iPad tray use has not been validated. The ordinary stream does not save frames. Optional diagnostics are separate and not enabled in the default build.
+JPEG video only; no H.264, native multitouch, audio, or Android support. The GTK panel's experimental single-point touch switch defaults to on for manual and automatic sessions. Turn it off before starting a session for video only; diagnostic sessions keep it off. The Rust CLI still requires `--single-touch` explicitly on `stream` or `auto`. Input requires niri and a verified `Virtual-1`; it forwards left press, held motion and release only, with no right click, wheel, synthesized gestures or `/dev/uinput`. Stop the test before rearranging outputs; if the helper cannot bind or complete input, it disables input without ending video. This is not compositor-enforced isolation: live output removal can race with a pointer event. Continuous tray operation and reconnection are covered by offline tests; long-running real-iPad tray use has not been validated. The ordinary stream does not save frames. Optional diagnostics are separate and not enabled in the default build.
 
 ```sh
 make test

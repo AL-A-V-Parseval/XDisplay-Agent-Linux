@@ -20,6 +20,12 @@ class SettingsTests(unittest.TestCase):
         self.assertNotIn('slot', args)
         self.assertNotIn('h264', args)
 
+    def test_single_touch_flag_is_optional_and_boolean(self):
+        self.assertNotIn('--single-touch', settings().arguments())
+        self.assertIn('--single-touch', settings(single_touch=True).arguments())
+        with self.assertRaises(ValueError):
+            settings(single_touch=1).arguments()
+
     def test_explicit_elevation(self):
         self.assertEqual(settings(elevate=True).arguments()[-1], '--elevate')
 

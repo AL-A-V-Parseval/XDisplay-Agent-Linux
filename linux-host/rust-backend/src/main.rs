@@ -4,6 +4,7 @@ mod automation;
 mod diagnostic;
 mod mux;
 mod output;
+mod pointer;
 mod process;
 mod protocol;
 mod reader_broker;
@@ -45,6 +46,7 @@ pub struct Settings {
     pub frames: u32,
     pub seconds: u32,
     pub continuous: bool,
+    pub single_touch: bool,
     #[cfg(feature = "frame-diagnostics")]
     pub diagnostic_dir: Option<PathBuf>,
 }
@@ -65,6 +67,7 @@ impl Default for Settings {
             frames: 300,
             seconds: 15,
             continuous: false,
+            single_touch: false,
             #[cfg(feature = "frame-diagnostics")]
             diagnostic_dir: None,
         }
@@ -181,6 +184,11 @@ fn parse(args: &[String]) -> Result<(String, Settings, bool)> {
         match (mode.as_str(), key.as_str()) {
             ("create-output", "--confirm") => {
                 confirmed = true;
+                i += 1;
+                continue;
+            }
+            ("stream", "--single-touch") => {
+                settings.single_touch = true;
                 i += 1;
                 continue;
             }
@@ -337,7 +345,7 @@ async fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "xdisplay-backend discover | create-output --confirm | configure-output --confirm --device /dev/dri/cardN --connector ID --resolution WIDTHxHEIGHT --scale SCALE | auto --confirm --resolution WIDTHxHEIGHT --scale SCALE [--elevate] | stream --device /dev/dri/cardN --connector ID --device-id ID [--quality 75|85|90 --fps 30|60 --transport socket|socket-direct --frames 1..300 --seconds 1..15 --elevate --socket-timing --socket-legacy-wait --socket-writev|--socket-fresh-staging (socket only)]"
+            "xdisplay-backend discover | create-output --confirm | configure-output --confirm --device /dev/dri/cardN --connector ID --resolution WIDTHxHEIGHT --scale SCALE | auto --confirm --resolution WIDTHxHEIGHT --scale SCALE [--elevate --single-touch] | stream --device /dev/dri/cardN --connector ID --device-id ID [--quality 75|85|90 --fps 30|60 --transport socket|socket-direct --frames 1..300 --seconds 1..15 --elevate --single-touch --socket-timing --socket-legacy-wait --socket-writev|--socket-fresh-staging (socket only)]"
         );
         return;
     }
@@ -478,6 +486,14 @@ mod tests {
                 .socket_reuse_staging
         );
         assert!(!parse(&arguments(&[])).unwrap().1.continuous);
+        assert!(!parse(&arguments(&[])).unwrap().1.single_touch);
+        assert!(
+            parse(&arguments(&["--single-touch"]))
+                .unwrap()
+                .1
+                .single_touch
+        );
+        assert!(parse(&arguments(&["--single-touch", "--single-touch"])).is_err());
         assert!(
             parse(&arguments(&["--transport", "socket"]))
                 .unwrap()

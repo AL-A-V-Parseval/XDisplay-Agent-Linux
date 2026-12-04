@@ -119,6 +119,16 @@ pub async fn scan(root: &Path, stop: &Stop) -> Result<Vec<Value>> {
     Ok(rows)
 }
 
+pub(crate) async fn pointer_output(
+    root: &Path,
+    device: &str,
+    connector: u32,
+    stop: &Stop,
+) -> Result<String> {
+    let target = select_active(scan(root, stop).await?, device, connector)?;
+    verify_connector_name(&target, Path::new(DRM_ROOT))
+}
+
 fn connector_name(target: &Value) -> Result<String> {
     let index = target["virtual_index"]
         .as_u64()

@@ -29,6 +29,7 @@ class SessionSettings:
     elevate: bool = False
     frames: int = 300
     seconds: int = 15
+    single_touch: bool = False
 
     def validate(self):
         if not isinstance(self.device, str) or not re.fullmatch(r'/dev/dri/card[0-9]+', self.device):
@@ -42,6 +43,8 @@ class SessionSettings:
             raise ValueError('目标帧率只能是 30 或 60')
         if self.transport not in ('socket-direct', 'socket') or type(self.elevate) is not bool:
             raise ValueError('无效的传输方式或权限设置')
+        if type(self.single_touch) is not bool:
+            raise ValueError('无效的单点触控设置')
         if type(self.frames) is not int or not 1 <= self.frames <= 300:
             raise ValueError('每次最多 300 帧')
         if type(self.seconds) is not int or not 1 <= self.seconds <= 15:
@@ -56,6 +59,8 @@ class SessionSettings:
                 '--frames', str(self.frames), '--seconds', str(self.seconds)]
         if self.elevate:
             args.append('--elevate')
+        if self.single_touch:
+            args.append('--single-touch')
         return args
 
 
@@ -128,13 +133,16 @@ class PanelController:
                      '--device', device, '--connector', str(connector),
                      '--resolution', resolution, '--scale', scale])
 
-    def start_auto(self, resolution, scale, *, elevate=False):
-        if resolution not in OUTPUT_RESOLUTIONS or scale not in OUTPUT_SCALES or type(elevate) is not bool:
+    def start_auto(self, resolution, scale, *, elevate=False, single_touch=False):
+        if (resolution not in OUTPUT_RESOLUTIONS or scale not in OUTPUT_SCALES
+                or type(elevate) is not bool or type(single_touch) is not bool):
             raise ValueError('无效的自动连接设置')
         args = [str(ROOT / 'xdisplay-backend'), 'auto', '--confirm',
                 '--resolution', resolution, '--scale', scale]
         if elevate:
             args.append('--elevate')
+        if single_touch:
+            args.append('--single-touch')
         self.launch(args)
 
     def start(self, settings):

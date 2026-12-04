@@ -5,6 +5,7 @@
 /linux-host/xdisplay-backend
 /linux-host/vkms-probe
 /linux-host/vkms-read
+/linux-host/virtual-pointer
 /linux-host/turbo-jpeg
 __pycache__/
 *.py[cod]

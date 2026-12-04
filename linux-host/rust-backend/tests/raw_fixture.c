@@ -12,6 +12,11 @@ static int put(const void *p, size_t n) {
     return 0;
 }
 int main(int argc,char **argv) {
+    if (argc == 4 && !strcmp(argv[1], "--check-access")) {
+        if (!strcmp(argv[3], "1")) return puts("handle-available") < 0;
+        if (!strcmp(argv[3], "2")) return puts("unexpected-result") < 0;
+        return 1;
+    }
     int continuous = argc == 5 && !strcmp(argv[4], "--continuous");
     unsigned w=0,h=0; if((argc!=4&&!continuous)||sscanf(argv[1],"%ux%u",&w,&h)!=2||w<16||h<16||w>4096||h>4096)return 2;
     unsigned mode=(unsigned)atoi(argv[2]),count=(unsigned)atoi(argv[3]);

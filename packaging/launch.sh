@@ -6,7 +6,7 @@ if [ "${1:-}" = --backend-version ]; then
     exec "$base/linux-host/xdisplay-backend" --version
 fi
 if [ "${1:-}" = --check-runtime ]; then
-    for helper in xdisplay-backend vkms-probe vkms-read turbo-jpeg; do
+    for helper in xdisplay-backend vkms-probe vkms-read turbo-jpeg virtual-pointer; do
         test -x "$base/linux-host/$helper"
         libs=$(ldd "$base/linux-host/$helper")
         if printf '%s\n' "$libs" | grep -q 'not found'; then

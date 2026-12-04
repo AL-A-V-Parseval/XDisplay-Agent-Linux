@@ -9,7 +9,10 @@ DRM_CFLAGS = $(shell $(PKG_CONFIG) --cflags libdrm)
 DRM_LIBS = $(shell $(PKG_CONFIG) --libs libdrm)
 
 .PHONY: all backend run test
-all: backend $(HOST)/vkms-read $(HOST)/vkms-probe $(HOST)/turbo-jpeg
+all: backend $(HOST)/vkms-read $(HOST)/vkms-probe $(HOST)/turbo-jpeg $(HOST)/virtual-pointer
+
+$(HOST)/virtual-pointer: $(HOST)/virtual_pointer.c $(HOST)/virtual-pointer-protocol.c $(HOST)/virtual-pointer-client.h
+	$(CC) $(CFLAGS) $(shell $(PKG_CONFIG) --cflags wayland-client) $(HOST)/virtual_pointer.c $(HOST)/virtual-pointer-protocol.c -o $@ $(shell $(PKG_CONFIG) --libs wayland-client)
 
 backend:
 	$(CARGO) build --locked --release --manifest-path $(MANIFEST) --target-dir $(BUILD)

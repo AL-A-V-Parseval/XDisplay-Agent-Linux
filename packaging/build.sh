@@ -17,7 +17,7 @@ deb="$work/deb"
 
 install -d "$app/linux-host"
 install -m755 packaging/launch.sh "$app/xdisplay-agent-linux"
-install -m755 linux-host/{xdisplay-backend,vkms-probe,vkms-read,turbo-jpeg} "$app/linux-host/"
+install -m755 linux-host/{xdisplay-backend,vkms-probe,vkms-read,turbo-jpeg,virtual-pointer} "$app/linux-host/"
 install -m644 linux-host/{panel.py,panel_model.py,panel_tray.py} "$app/linux-host/"
 install -m644 LICENSE README.md "$app/"
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" \
@@ -35,7 +35,7 @@ install -m644 README.md "$deb/usr/share/doc/xdisplay-agent-linux/"
 printf '%s\n' 'Package: xdisplay-agent-linux' "Version: $version" 'Architecture: amd64' \
     'Maintainer: AL-A-V-Parseval <138087423+AL-A-V-Parseval@users.noreply.github.com>' \
     'Section: utils' 'Priority: optional' \
-    'Depends: libc6 (>= 2.39), libgcc-s1, libdrm2, libturbojpeg0, python3, python3-gi, gir1.2-gtk-4.0 (>= 4.10), gir1.2-adw-1 (>= 1.4), pkexec, kmod, usbmuxd' \
+    'Depends: libc6 (>= 2.39), libgcc-s1, libdrm2, libwayland-client0, libturbojpeg0, python3, python3-gi, gir1.2-gtk-4.0 (>= 4.10), gir1.2-adw-1 (>= 1.4), pkexec, kmod, usbmuxd' \
     'Description: Linux host for a wired iPad second display using niri and VKMS' \
     > "$deb/DEBIAN/control"
 dpkg-deb --root-owner-group --build "$deb" "$out/xdisplay-agent-linux_${version}_amd64.deb"
