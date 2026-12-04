@@ -13,7 +13,7 @@ A Linux host for using an iPad as a **wired, independent second display** with t
 
 Download from [GitHub Releases](https://github.com/AL-A-V-Parseval/XDisplay-Agent-Linux/releases). These builds target Ubuntu 24.04 or compatible systems with glibc 2.39+; niri, VKMS and a running usbmuxd are still required.
 
-- **`.deb`**: install with `sudo apt install ./xdisplay-agent-linux_0.1.0_amd64.deb`, then launch `xdisplay-agent-linux` or use the application menu. This also installs the system reader.
+- **`.deb`**: install with `sudo apt install ./xdisplay-agent-linux_*_amd64.deb`, then launch `xdisplay-agent-linux` or use the application menu. This also installs the system reader.
 - **`.tar.gz`**: unpack it and run `./xdisplay-agent-linux` from the extracted directory.
 - **`.AppImage`**: `chmod +x XDisplay-Agent-Linux-*.AppImage`, then run the downloaded file. If FUSE is unavailable, pass `--appimage-extract-and-run`.
 
