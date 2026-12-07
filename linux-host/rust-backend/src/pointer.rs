@@ -12,6 +12,7 @@ use tokio::{
 #[derive(Default)]
 struct Contact {
     held: bool,
+    anchor: Option<(i32, i32)>,
 }
 impl Contact {
     fn command(&mut self, [kind, a, b]: [u32; 3], (w, h): (u32, u32)) -> Option<String> {
@@ -20,6 +21,12 @@ impl Contact {
             return Some(format!("u 0 0 {w} {h}\n")); // Release even if the reported position is stale.
         }
         let (x, y) = (a as i16 as i32, b as i16 as i32);
+        if kind == 11 {
+            let (ax, ay) = self.anchor.filter(|_| !self.held)?;
+            // Match the desktop host's axis convention; bound excessive deltas.
+            let (dx, dy) = (x.clamp(-120, 120), (-y).clamp(-120, 120));
+            return (dx != 0 || dy != 0).then(|| format!("S {ax} {ay} {w} {h} {dx} {dy}\n"));
+        }
         if x < 0 || y < 0 || x as u32 >= w || y as u32 >= h {
             return None;
         }
@@ -31,6 +38,7 @@ impl Contact {
             (10, true) => 'M',
             _ => return None,
         };
+        self.anchor = Some((x, y));
         Some(format!("{op} {x} {y} {w} {h}\n"))
     }
 }
@@ -105,11 +113,18 @@ async fn pump(
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn forwarding_sends_only_left_drag_commands() {
+    async fn forwarding_sends_left_drag_and_anchored_scroll_commands() {
         let (worker, mut fixture) = tokio::io::duplex(256);
         let (mut reader, mut writer) = tokio::io::split(worker);
         let (tx, rx) = mpsc::channel(8);
-        for event in [[5, 1, 2], [8, 8, 8], [10, 3, 4], [6, 65535, 0]] {
+        for event in [
+            [11, 1, 2],
+            [5, 1, 2],
+            [8, 8, 8],
+            [10, 3, 4],
+            [6, 65535, 0],
+            [11, 2, 3],
+        ] {
             tx.send(event).await.unwrap();
         }
         drop(tx);
@@ -121,8 +136,13 @@ mod tests {
                     .unwrap();
             },
             async {
-                for expected in [b"D 1 2 64 32\n", b"M 3 4 64 32\n", b"u 0 0 64 32\n"] {
-                    let mut data = [0; 12];
+                for expected in [
+                    b"D 1 2 64 32\n".as_slice(),
+                    b"M 3 4 64 32\n",
+                    b"u 0 0 64 32\n",
+                    b"S 3 4 64 32 2 -3\n",
+                ] {
+                    let mut data = [0; 32];
                     timeout(
                         Duration::from_secs(1),
                         fixture.read_exact(&mut data[..expected.len()]),
@@ -150,6 +170,25 @@ mod tests {
             .unwrap();
         drop((writer, reader));
         assert_eq!(fixture.read(&mut [0]).await.unwrap(), 0);
+    }
+
+    #[test]
+    fn scroll_requires_anchor_and_no_active_drag() {
+        let mut c = Contact::default();
+        let size = (64, 32);
+        assert!(c.command([11, 1, 2], size).is_none());
+        c.command([5, 10, 20], size).unwrap();
+        assert!(c.command([11, 1, 2], size).is_none());
+        c.command([6, 0, 0], size).unwrap();
+        assert!(c.command([11, 0, 0], size).is_none());
+        assert_eq!(
+            c.command([11, 0xffff, 4], size).as_deref(),
+            Some("S 10 20 64 32 -1 -4\n")
+        );
+        assert_eq!(
+            c.command([11, 32767, 32768], size).as_deref(),
+            Some("S 10 20 64 32 120 120\n")
+        );
     }
 
     #[test]

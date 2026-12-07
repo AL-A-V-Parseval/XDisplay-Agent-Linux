@@ -142,7 +142,7 @@ class PanelWindow(Adw.ApplicationWindow):
 
         inputs = Adw.PreferencesGroup(title='iPad 输入', description='适用于手动测试和自动连接。')
         self.single_touch = Adw.SwitchRow(title='单点触控（实验性）',
-            subtitle='将点按和单指拖动转为左键操作；仅支持 Virtual-1。')
+            subtitle='仅支持 Virtual-1：可点按、左键拖动；先点一下目标，再用双指滚动。')
         self.single_touch.set_active(self.diagnostic_dir is None)
         inputs.add(self.single_touch)
         content.append(inputs)
@@ -286,7 +286,7 @@ class PanelWindow(Adw.ApplicationWindow):
             detail=f'检测到单一 USB 设备且可连接 iPad App 时，将临时配置独立 VKMS 输出为 {resolution.replace("x", "×")}、'
                    f'60 Hz、缩放 {scale}×，并在 iPad App 就绪后持续传屏。'
                    '\n\n仅使用 Socket · Q85 · 60 fps；不采集物理屏幕，不保存画面。'
-                   f'\n单点触控：{"开启（仅 Virtual-1，点按和左键拖动）" if single_touch else "关闭"}。'
+                   f'\n单点触控：{"开启（仅 Virtual-1，点按、左键拖动和滚动）" if single_touch else "关闭"}。'
                    '\n关闭窗口只会收起到托盘。请用托盘或控制面板暂停或退出。'
                    '\n系统可能请求 VKMS 设置授权。' + ('\n读取器也可能请求临时授权。' if elevate else ''),
             buttons=['取消', '启用'], cancel_button=0, default_button=0)
@@ -439,7 +439,7 @@ class PanelWindow(Adw.ApplicationWindow):
             detail=f'仅采集 {settings.device} / 连接器 {settings.connector}，'
                    f'原分辨率、Q{settings.quality}、目标 {settings.fps} fps。\n\n'
                    f'最多 300 帧或 15 秒会话；不采集物理屏幕。{saving}\n'
-                   f'单点触控：{"开启（仅 Virtual-1，点按和左键拖动）" if settings.single_touch else "关闭"}。\n'
+                   f'单点触控：{"开启（仅 Virtual-1，点按、左键拖动和滚动）" if settings.single_touch else "关闭"}。\n'
                    '准备和清理可能更久。' + ('\n仅当内核未提供帧缓冲句柄时请求临时授权。' if settings.elevate else ''),
             buttons=['取消', '开始测试'], cancel_button=0, default_button=0)
         def answered(obj, result):

@@ -100,7 +100,7 @@ impl Protocol {
             return Ok(None);
         }
         let words = self.words(body, 3)?;
-        Ok(matches!(words[0], 5 | 6 | 10).then(|| [words[0], words[1], words[2]]))
+        Ok(matches!(words[0], 5 | 6 | 10 | 11).then(|| [words[0], words[1], words[2]]))
     }
 
     pub fn handle(&mut self, tag: u8, body: &[u8]) -> Result<Vec<Vec<u8>>> {
@@ -225,7 +225,12 @@ mod tests {
             assert_eq!(p.pointer_words(tag, &body).unwrap(), None);
             p.streaming = true;
             assert_eq!(p.pointer_words(tag, &body).unwrap(), Some([5, 23, 42]));
-            for kind in [4, 8, 9, 11, 12, 13, 14, 15, 16, 17, 0x70, 0x71] {
+            let scroll = [11, 0x0000_ffff, 4];
+            assert_eq!(
+                p.pointer_words(tag, &words(big, &scroll)).unwrap(),
+                Some(scroll)
+            );
+            for kind in [4, 8, 9, 12, 13, 14, 15, 16, 17, 0x70, 0x71] {
                 assert_eq!(
                     p.pointer_words(tag, &words(big, &[kind, 23, 42])).unwrap(),
                     None

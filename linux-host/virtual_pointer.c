@@ -1,5 +1,6 @@
 /* Unprivileged, output-bound single-point helper. Never opens uinput/DRM.
  * Wire input: M|D|u x y width height. D moves and presses; u only releases.
+ * S x y width height dx dy repositions to an accepted anchor, then scrolls.
  * Only Virtual-1 is accepted. EOF/signal/error releases the held button. */
 #define _POSIX_C_SOURCE 200809L
 #include <wayland-client.h>
@@ -92,16 +93,29 @@ int main(int argc, char **argv) {
         if (!(fds[0].revents & (POLLIN | POLLHUP))) continue;
         /* Drain output removal/mode notifications before sending each event. */
         if (wl_display_roundtrip(display) < 0 || stopping) goto cleanup;
-        char line[128], op, extra; int x, y, w, h;
+        char line[128], op, extra; int x, y, w, h, dx = 0, dy = 0;
         if (!fgets(line, sizeof line, stdin)) { result = 0; break; }
-        if (!strchr(line, '\n') || sscanf(line, "%c %d %d %d %d %c", &op, &x, &y, &w, &h, &extra) != 5 ||
-            !strchr("MDu", op) || w != selected->width ||
+        int scroll = line[0] == 'S';
+        int fields = scroll ? sscanf(line, "%c %d %d %d %d %d %d %c", &op, &x, &y, &w, &h, &dx, &dy, &extra)
+                            : sscanf(line, "%c %d %d %d %d %c", &op, &x, &y, &w, &h, &extra);
+        if (!strchr(line, '\n') || fields != (scroll ? 7 : 5) ||
+            !strchr("MDuS", op) || w != selected->width ||
             h != selected->height || selected->transform != WL_OUTPUT_TRANSFORM_NORMAL ||
-            x < 0 || y < 0 || x >= w || y >= h) {
+            x < 0 || y < 0 || x >= w || y >= h ||
+            (scroll && (held || dx < -120 || dx > 120 || dy < -120 || dy > 120 || (!dx && !dy)))) {
             fprintf(stderr, "invalid event or output geometry changed\n"); goto cleanup;
         }
         /* Mapping uses original canvas/physical extents. Compositor handles scale 1.5. */
         uint32_t now = stamp();
+        if (scroll) {
+            zwlr_virtual_pointer_v1_motion_absolute(pointer, now, x, y, w, h);
+            zwlr_virtual_pointer_v1_frame(pointer);
+            if (wl_display_roundtrip(display) < 0 || stopping || w != selected->width ||
+                h != selected->height || selected->transform != WL_OUTPUT_TRANSFORM_NORMAL) goto cleanup;
+            zwlr_virtual_pointer_v1_axis_source(pointer, WL_POINTER_AXIS_SOURCE_CONTINUOUS);
+            if (dx) zwlr_virtual_pointer_v1_axis(pointer, now, WL_POINTER_AXIS_HORIZONTAL_SCROLL, wl_fixed_from_int(dx));
+            if (dy) zwlr_virtual_pointer_v1_axis(pointer, now, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(dy));
+        }
         if ((op == 'M' && held) || (op == 'D' && !held))
             zwlr_virtual_pointer_v1_motion_absolute(pointer, now, x, y, w, h);
         if (op == 'D' && !held) {
