@@ -8,18 +8,21 @@ pub struct Options {
     mode: output::DisplayMode,
     elevate: bool,
     single_touch: bool,
+    manage_output: bool,
 }
 
 impl Options {
     pub fn parse(args: &[String]) -> Result<Self> {
         let (mut confirm, mut elevate, mut resolution, mut scale) = (false, false, None, None);
         let mut single_touch = false;
+        let mut manage_output = false;
         let mut args = args.iter().map(String::as_str);
         while let Some(key) = args.next() {
             match key {
                 "--confirm" if !confirm => confirm = true,
                 "--elevate" if !elevate => elevate = true,
                 "--single-touch" if !single_touch => single_touch = true,
+                "--manage-vkms-output" if !manage_output => manage_output = true,
                 "--resolution" if resolution.is_none() => {
                     resolution = Some(args.next().context("缺少分辨率")?)
                 }
@@ -36,6 +39,7 @@ impl Options {
             mode,
             elevate,
             single_touch,
+            manage_output,
         })
     }
 }
@@ -47,6 +51,11 @@ fn only_usb(rows: &[Value]) -> Option<u32> {
         return None;
     }
     u32::try_from(id).ok().filter(|id| *id != 0)
+}
+
+fn usb_confirmed_absent(rows: &[Value]) -> bool {
+    // Unknown connection types are not evidence of absence either.
+    rows.iter().all(|row| row["connection_type"] == "Network")
 }
 
 async fn delay(stop: &Stop, seconds: u64) -> Result<()> {
@@ -72,6 +81,18 @@ pub async fn run(root: &Path, options: Options, stop: &Stop) -> Result<()> {
     result
 }
 
+async fn cleanup(root: &Path, owned: &mut Option<output::OwnedOutput>) -> Result<()> {
+    if let Some(owned) = owned.take() {
+        phase("cleaning");
+        owned
+            .disable(root)
+            .await
+            .context("无法关闭托管 VKMS 输出")?;
+        emit(json!({"event":"output_cleaned"}));
+    }
+    Ok(())
+}
+
 async fn supervise(
     root: &Path,
     options: Options,
@@ -86,6 +107,17 @@ async fn supervise(
         let id = match devices.as_deref().ok().and_then(only_usb) {
             Some(id) => id,
             None => {
+                // Discovery failures and multiple USB candidates are not proof of absence.
+                if options.manage_output
+                    && devices.as_deref().is_ok_and(usb_confirmed_absent)
+                    && let Some(owned) = output::managed_active(root, stop).await?
+                {
+                    owned
+                        .disable(root)
+                        .await
+                        .context("无法关闭闲置 VKMS 输出")?;
+                    emit(json!({"event":"output_cleaned"}));
+                }
                 if previous != "waiting_usb" {
                     phase("waiting_usb");
                     previous = "waiting_usb";
@@ -107,14 +139,7 @@ async fn supervise(
         // Revalidate even on the same USB ID: the compositor or VKMS may have restarted.
         let mut owned = None;
         let result = connect_and_stream(root, &options, stop, id, tunnel, &mut owned, broker).await;
-        if let Some(owned) = owned {
-            phase("cleaning");
-            owned
-                .disable(root)
-                .await
-                .context("自动连接结束后未能清理 VKMS 输出")?;
-            emit(json!({"event":"output_cleaned"}));
-        }
+        cleanup(root, &mut owned).await?;
         match result? {
             Some(error) => warning(&error),
             None => {}
@@ -133,7 +158,12 @@ async fn connect_and_stream(
     owned: &mut Option<output::OwnedOutput>,
     broker: &mut crate::reader_broker::ReaderBroker,
 ) -> Result<Option<anyhow::Error>> {
-    let mut target = output::ensure_mode(root, true, Some(options.mode), stop, |output| {
+    let policy = if options.manage_output {
+        output::SetupPolicy::ManagePreloaded
+    } else {
+        output::SetupPolicy::OnDemand
+    };
+    let mut target = output::ensure_mode(root, true, Some(options.mode), policy, stop, |output| {
         *owned = Some(output);
     })
     .await?;
@@ -199,6 +229,23 @@ mod tests {
         assert!(!parse(&[]).unwrap().single_touch);
         assert!(parse(&["--single-touch"]).unwrap().single_touch);
         assert!(parse(&["--single-touch", "--single-touch"]).is_err());
+    }
+
+    #[test]
+    fn managed_mode_requires_opt_in_and_only_confirmed_absence() {
+        let args = ["--confirm", "--resolution", "1024x768", "--scale", "1"].map(str::to_owned);
+        assert!(!Options::parse(&args).unwrap().manage_output);
+        let mut managed = args.to_vec();
+        managed.push("--manage-vkms-output".into());
+        assert!(Options::parse(&managed).unwrap().manage_output);
+        managed.push("--manage-vkms-output".into());
+        assert!(Options::parse(&managed).is_err());
+        assert!(usb_confirmed_absent(&[]));
+        assert!(usb_confirmed_absent(&[
+            json!({"connection_type":"Network"})
+        ]));
+        assert!(!usb_confirmed_absent(&[json!({"connection_type":null})]));
+        assert!(!usb_confirmed_absent(&[json!({"connection_type":"USB"})]));
     }
 
     #[test]

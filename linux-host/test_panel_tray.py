@@ -19,15 +19,26 @@ else:
 
 
 class AutoCommandTests(unittest.TestCase):
+    def test_boot_configuration_passes_only_confirmed_fixed_actions(self):
+        controller = PanelController()
+        with patch.object(controller, 'launch') as launch:
+            controller.configure_boot(True)
+            controller.configure_boot(False)
+            with self.assertRaises(ValueError):
+                controller.configure_boot('enable')
+        self.assertEqual([call.args[0][1:] for call in launch.call_args_list], [
+            ['vkms-boot', '--confirm', 'enable'], ['vkms-boot', '--confirm', 'disable'],
+        ])
+
     def test_auto_uses_single_native_backend_with_selected_mode(self):
         controller = PanelController()
         with patch.object(controller, 'launch') as launch:
             controller.start_auto('1920x1080', '1.25')
-            controller.start_auto('2360x1640', '1.5', elevate=True, single_touch=True)
+            controller.start_auto('2360x1640', '1.5', elevate=True, single_touch=True, manage_output=True)
         self.assertEqual([call.args[0] for call in launch.call_args_list], [
             [str(ROOT / 'xdisplay-backend'), 'auto', '--confirm', '--resolution', '1920x1080', '--scale', '1.25'],
             [str(ROOT / 'xdisplay-backend'), 'auto', '--confirm', '--resolution', '2360x1640', '--scale', '1.5',
-             '--elevate', '--single-touch'],
+             '--elevate', '--single-touch', '--manage-vkms-output'],
         ])
 
     def test_invalid_auto_settings_do_not_launch(self):
@@ -153,6 +164,15 @@ def exercise_gtk_lifecycle():
     assert not window.apply_output_button.get_sensitive()
 
     controller = window.controller
+    assert not window.manage_output.get_active()
+    with patch('panel.Gtk.AlertDialog') as alert, patch.object(controller, 'configure_boot') as configure_boot:
+        for choice in (0, 1, 2):
+            window.show_boot_help()
+            assert not window.boot_help.get_sensitive()
+            dialog = alert.return_value
+            dialog.choose_finish.return_value = choice
+            dialog.choose.call_args.args[2](dialog, None)
+        assert [call.args for call in configure_boot.call_args_list] == [(True,), (False,)]
     assert window.elevate.get_active()
     assert window.single_touch.get_active() and window.single_touch.get_sensitive()
     window.devices = [{'device_id': 1}]
@@ -188,11 +208,13 @@ def exercise_gtk_lifecycle():
         answer(dialog, None)
         start.assert_not_called()
         window.tray._set_ready(True, '')
+        window.manage_output.set_active(True)
         window.confirm_auto()
         answer = dialog.choose.call_args.args[2]
         answer(dialog, None)
-        start.assert_called_once_with('2360x1640', '1.5', elevate=True, single_touch=True)
+        start.assert_called_once_with('2360x1640', '1.5', elevate=True, single_touch=True, manage_output=True)
         assert not window.single_touch.get_sensitive()
+        assert not window.manage_output.get_sensitive()
 
     controller.busy = True
     window.close()

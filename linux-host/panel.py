@@ -99,6 +99,14 @@ class PanelWindow(Adw.ApplicationWindow):
             self.auto_button.connect('clicked', self.toggle_auto)
             self.auto_row.add_suffix(self.auto_button)
             automation.add(self.auto_row)
+            self.manage_output = Adw.SwitchRow(title='随 USB 连接启停 VKMS 输出',
+                subtitle='需预载 VKMS。自动连接运行时接管唯一虚拟屏，不卸载模块。')
+            automation.add(self.manage_output)
+            boot = Adw.ActionRow(title='开机预载 VKMS', subtitle='更改时需要管理员授权；不会立即加载或卸载模块。')
+            self.boot_help = Gtk.Button(label='设置预载', valign=Gtk.Align.CENTER)
+            self.boot_help.connect('clicked', self.show_boot_help)
+            boot.add_suffix(self.boot_help)
+            automation.add(boot)
             content.append(automation)
         else:
             self.auto_button = None
@@ -239,6 +247,8 @@ class PanelWindow(Adw.ApplicationWindow):
         self.start_button.set_sensitive(not busy and ready and not self.preview and not self.diagnostic_used)
         self.stop_button.set_sensitive(self.controller.busy and not self.auto_active and not self.controller.stop_requested)
         if self.auto_button is not None:
+            self.manage_output.set_sensitive(not busy)
+            self.boot_help.set_sensitive(not busy)
             stopping = self.auto_active and self.controller.stop_requested
             can_pause = self.auto_active and not stopping and not self.closing
             can_start = not busy and self.tray is not None and self.tray.ready
@@ -272,6 +282,33 @@ class PanelWindow(Adw.ApplicationWindow):
         else:
             self.confirm_auto()
 
+    def show_boot_help(self, *_):
+        if self.controller.busy or self.auto_active or self.confirming or self.closing:
+            return
+        self.confirming = True
+        self.update_controls()
+        dialog = Gtk.AlertDialog(message='设置 VKMS 开机预载', detail=(
+            '系统授权后，只设置或删除本应用的 /etc/modules-load.d/xdisplay-vkms.conf，'
+            '不覆盖已有的其他配置。下次开机生效，不设置面板登录自启。'
+        ), buttons=['取消', '开启预载', '取消本应用的预载'], cancel_button=0, default_button=0)
+
+        def answered(obj, result):
+            self.confirming = False
+            try:
+                choice = obj.choose_finish(result)
+                if choice in (1, 2) and not self.closing:
+                    self.controller.configure_boot(choice == 1)
+                    self.had_error = False
+                    self.status.set_label('等待系统授权')
+                    self.description.set_label('正在设置 VKMS 开机预载。')
+            except GLib.Error:
+                pass
+            except (OSError, RuntimeError, ValueError) as error:
+                self.log(str(error))
+            self.update_controls()
+
+        dialog.choose(self, None, answered)
+
     def confirm_auto(self):
         if (self.auto_button is None or self.tray is None or not self.tray.ready
                 or self.controller.busy or self.confirming or self.closing or self.auto_active):
@@ -280,6 +317,7 @@ class PanelWindow(Adw.ApplicationWindow):
         scale = OUTPUT_SCALES[self.output_scale.get_selected()]
         elevate = self.elevate.get_active()
         single_touch = self.single_touch.get_active()
+        manage_output = self.manage_output.get_active()
         self.confirming = True
         self.update_controls()
         dialog = Gtk.AlertDialog(message='启用自动连接？',
@@ -288,14 +326,17 @@ class PanelWindow(Adw.ApplicationWindow):
                    '\n\n仅使用 Socket · Q85 · 60 fps；不采集物理屏幕，不保存画面。'
                    f'\n单点触控：{"开启（仅 Virtual-1，点按、左键拖动和滚动）" if single_touch else "关闭"}。'
                    '\n关闭窗口只会收起到托盘。请用托盘或控制面板暂停或退出。'
-                   '\n系统可能请求 VKMS 设置授权。' + ('\n读取器也可能请求临时授权。' if elevate else ''),
+                   + ('\n将接管唯一 VKMS 输出：无 USB 时关闭，App 可连接时启用；不请求模块加载授权。' if manage_output
+                      else '\n若 VKMS 未加载，系统可能请求模块加载授权。')
+                   + ('\n读取器也可能请求临时授权。' if elevate else ''),
             buttons=['取消', '启用'], cancel_button=0, default_button=0)
 
         def answered(obj, result):
             self.confirming = False
             try:
                 if obj.choose_finish(result) == 1 and not self.closing and self.tray.ready:
-                    self.controller.start_auto(resolution, scale, elevate=elevate, single_touch=single_touch)
+                    self.controller.start_auto(resolution, scale, elevate=elevate,
+                                               single_touch=single_touch, manage_output=manage_output)
                     self.auto_active = True
                     self.had_error = False
                     self.clean = False
@@ -477,7 +518,12 @@ class PanelWindow(Adw.ApplicationWindow):
                     'diagnostic_config', 'diagnostic_sent', 'diagnostic_saved', 'diagnostic_cursor_stage', 'error',
                     'metrics', 'cleanup', 'finished', 'stopped', 'process_exit'):
                 print(json.dumps(event, ensure_ascii=False), flush=True)
-            if kind == 'output_owned':
+            if kind == 'vkms_boot_configured':
+                message = ('已设置 VKMS 开机预载' if event['enabled'] else '已取消本应用的 VKMS 开机预载')
+                self.status.set_label(message)
+                self.description.set_label('下次开机生效；当前模块状态不变。')
+                self.log(message)
+            elif kind == 'output_owned':
                 self.owned_output = event
             elif kind == 'output_cleaned':
                 if self.output_cleanup_running and self.owned_output is not None:

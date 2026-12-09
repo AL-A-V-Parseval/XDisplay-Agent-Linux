@@ -1,0 +1,27 @@
+#!/bin/sh
+# Invoked through pkexec from a root-owned installation, never from a checkout.
+set -eu
+[ "$(/usr/bin/id -u)" = 0 ] && [ "$#" = 1 ] || exit 2
+case "$1" in enable|disable) ;; *) exit 2 ;; esac
+dir=/etc/modules-load.d
+file=$dir/xdisplay-vkms.conf
+body='# Managed by XDisplay-Agent-Linux
+vkms'
+[ ! -L "$dir" ] || exit 1
+if [ ! -d "$dir" ]; then
+    [ "$1" = enable ] || exit 0
+    /usr/bin/mkdir -m 0755 -- "$dir"
+fi
+[ "$(/usr/bin/stat -c '%u:%g:%a' -- "$dir")" = 0:0:755 ] || exit 1
+if [ -e "$file" ] || [ -L "$file" ]; then
+    [ ! -L "$file" ] && [ -f "$file" ] &&
+        [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$file")" = 0:0:644 ] &&
+        printf '%s\n' "$body" | /usr/bin/cmp -s - "$file" || exit 1
+    if [ "$1" = disable ]; then /usr/bin/unlink -- "$file"; fi
+elif [ "$1" = enable ]; then
+    tmp=$(/usr/bin/mktemp "$dir/.xdisplay-vkms.XXXXXXXX")
+    trap '/usr/bin/unlink -- "$tmp"' EXIT
+    printf '%s\n' "$body" > "$tmp"
+    /usr/bin/chmod 0644 -- "$tmp"
+    /usr/bin/ln -T -- "$tmp" "$file"
+fi

@@ -303,6 +303,28 @@ async fn report_output(root: &Path, stop: &Stop, result: Value) -> Result<()> {
 async fn dispatch(args: &[String], stop: &Stop) -> Result<()> {
     // Never permit GTK/backend to run as root; only fixed native helper commands elevate.
     ensure!(unsafe { libc::geteuid() } != 0, "后端必须以普通用户运行");
+    if args.first().is_some_and(|arg| arg == "vkms-boot") {
+        let [_, flag, action] = args else {
+            bail!("需要 --confirm 和 enable 或 disable")
+        };
+        ensure!(
+            flag == "--confirm" && matches!(action.as_str(), "enable" | "disable"),
+            "需要 --confirm 和 enable 或 disable"
+        );
+        let helper = Path::new("/usr/lib/xdisplay-agent-linux/vkms-boot-config");
+        reader_broker::validate_install(helper)
+            .context("请先安装系统级 VKMS 开机配置助手（见 README）")?;
+        process::run(
+            Path::new("/usr/bin/pkexec"),
+            &[helper.display().to_string(), action.clone()],
+            std::time::Duration::from_secs(90),
+            stop,
+        )
+        .await
+        .context("开机配置未确认；授权可能取消，或已有配置不属于本程序")?;
+        emit(json!({"event":"vkms_boot_configured", "enabled":action == "enable"}));
+        return Ok(());
+    }
     if args.first().is_some_and(|arg| arg == "auto") {
         let options = automation::Options::parse(&args[1..])?;
         return automation::run(&root()?, options, stop).await;
@@ -329,9 +351,16 @@ async fn dispatch(args: &[String], stop: &Stop) -> Result<()> {
     match mode.as_str() {
         "discover" => emit(inventory(&root, stop).await?),
         "create-output" => {
-            let result = output::ensure_mode(&root, confirmed, None, stop, |owned| {
-                emit(owned.notice());
-            })
+            let result = output::ensure_mode(
+                &root,
+                confirmed,
+                None,
+                output::SetupPolicy::OnDemand,
+                stop,
+                |owned| {
+                    emit(owned.notice());
+                },
+            )
             .await?;
             report_output(&root, stop, result).await?;
         }
@@ -345,7 +374,7 @@ async fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "xdisplay-backend discover | create-output --confirm | configure-output --confirm --device /dev/dri/cardN --connector ID --resolution WIDTHxHEIGHT --scale SCALE | auto --confirm --resolution WIDTHxHEIGHT --scale SCALE [--elevate --single-touch] | stream --device /dev/dri/cardN --connector ID --device-id ID [--quality 75|85|90 --fps 30|60 --transport socket|socket-direct --frames 1..300 --seconds 1..15 --elevate --single-touch --socket-timing --socket-legacy-wait --socket-writev|--socket-fresh-staging (socket only)]"
+            "xdisplay-backend discover | create-output --confirm | configure-output --confirm --device /dev/dri/cardN --connector ID --resolution WIDTHxHEIGHT --scale SCALE | auto --confirm --resolution WIDTHxHEIGHT --scale SCALE [--elevate --single-touch --manage-vkms-output] | stream --device /dev/dri/cardN --connector ID --device-id ID [--quality 75|85|90 --fps 30|60 --transport socket|socket-direct --frames 1..300 --seconds 1..15 --elevate --single-touch --socket-timing --socket-legacy-wait --socket-writev|--socket-fresh-staging (socket only)]"
         );
         return;
     }

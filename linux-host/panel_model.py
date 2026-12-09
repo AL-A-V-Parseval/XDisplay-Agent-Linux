@@ -119,6 +119,12 @@ class PanelController:
     def create_output(self):
         self.launch([str(ROOT / 'xdisplay-backend'), 'create-output', '--confirm'])
 
+    def configure_boot(self, enable):
+        if type(enable) is not bool:
+            raise ValueError('无效的开机预载设置')
+        self.launch([str(ROOT / 'xdisplay-backend'), 'vkms-boot', '--confirm',
+                     'enable' if enable else 'disable'])
+
     def cleanup_output(self, owned):
         self.launch([str(ROOT / 'xdisplay-backend'), 'cleanup-output', '--confirm',
                      owned['device'], str(owned['connector']), str(owned['virtual_index']),
@@ -133,9 +139,9 @@ class PanelController:
                      '--device', device, '--connector', str(connector),
                      '--resolution', resolution, '--scale', scale])
 
-    def start_auto(self, resolution, scale, *, elevate=False, single_touch=False):
+    def start_auto(self, resolution, scale, *, elevate=False, single_touch=False, manage_output=False):
         if (resolution not in OUTPUT_RESOLUTIONS or scale not in OUTPUT_SCALES
-                or type(elevate) is not bool or type(single_touch) is not bool):
+                or any(type(flag) is not bool for flag in (elevate, single_touch, manage_output))):
             raise ValueError('无效的自动连接设置')
         args = [str(ROOT / 'xdisplay-backend'), 'auto', '--confirm',
                 '--resolution', resolution, '--scale', scale]
@@ -143,6 +149,8 @@ class PanelController:
             args.append('--elevate')
         if single_touch:
             args.append('--single-touch')
+        if manage_output:
+            args.append('--manage-vkms-output')
         self.launch(args)
 
     def start(self, settings):

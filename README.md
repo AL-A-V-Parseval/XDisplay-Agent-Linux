@@ -34,7 +34,13 @@ The build writes executable files only inside the checkout. Do not launch the pa
 
 With a working tray host, closing the window hides it even when idle; use Quit in the tray menu or Ctrl+Q to exit. Without a tray host, closing the window exits normally. The panel allows temporary VKMS reader authorization by default, but checks ordinary-user framebuffer access first. Only a valid selected VKMS framebuffer whose handle is withheld triggers Polkit; other probe errors fail without elevating. You can turn the fallback off.
 
-Manual mode can discover an existing VKMS output and run a bounded stream. The panel disables a virtual output it enabled when streaming ends or on explicit exit. Automatic mode does the same before waiting to reconnect. Previously enabled outputs are not disabled; the kernel module is not unloaded, and the last active desktop display is protected. The host rejects ambiguous USB or VKMS targets and does not install a service or configure login autostart.
+Manual mode can discover an existing VKMS output and run a bounded stream. By default, the panel and automatic mode only clean up outputs they enabled. The kernel module is not unloaded, and the last active desktop display is protected. The host rejects ambiguous USB or VKMS targets and does not install a service or configure login autostart.
+
+## Optional VKMS boot preload and USB-managed output
+
+Use **设置预载 → 开启预载** in the panel to request one-time administrator authorization for the app-owned `/etc/modules-load.d/xdisplay-vkms.conf`. The `.deb` installs the dedicated configuration helper but does not activate preload automatically. For a source checkout or the extracted portable archive, an administrator can install its `vkms-boot-config` helper at `/usr/lib/xdisplay-agent-linux/vkms-boot-config` as root-owned mode 0755 under root-owned, non-user-writable directories. In a source checkout the helper is under `packaging/`. The helper does not overwrite unrelated configuration. **取消本应用的预载** removes only the app-owned file; neither operation loads or unloads the current module.
+
+After VKMS has been loaded, turn on **随 USB 连接启停 VKMS 输出**, then start automatic connection (CLI: add `--manage-vkms-output` to `auto --confirm`). This mode manages the unique verified VKMS output even if it was already active. It turns the output off when usbmuxd confirms no USB device, enables it once the single USB candidate's Wired XDisplay App is reachable, and closes it after the session ends, including on unplug or pause. USB discovery errors and multiple candidates are not treated as evidence that no device is connected. Keep the tray session running for this behavior; boot preload does not start the panel at login. This eliminates module-load prompts in managed mode, not the separate authorization that the current DRM reader may still need.
 
 ## One authorization per automatic session
 

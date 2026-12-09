@@ -426,6 +426,24 @@ fn cleanup_requires_another_enabled_desktop_output() {
     assert!(OwnedOutput::from_parts("/dev/dri/card0", 1, 1, "/tmp/test").is_err());
 }
 
+/// Claim the currently enabled output only in the explicitly armed USB-managed mode.
+pub async fn managed_active(root: &Path, stop: &Stop) -> Result<Option<OwnedOutput>> {
+    let rows = scan(root, stop).await?;
+    ensure!(rows.len() <= 1, "检测到多个 VKMS 连接器，拒绝自动管理");
+    let Some(target) = rows.into_iter().next() else {
+        return Ok(None);
+    };
+    let name = verify_connector_name(&target, Path::new(DRM_ROOT))?;
+    let outputs = niri_outputs(stop).await?;
+    if !outputs[&name]["current_mode"].is_u64() {
+        return Ok(None);
+    }
+    Ok(Some(OwnedOutput {
+        identity: connector_identity(&target)?,
+        target,
+    }))
+}
+
 fn has_other_active_output(outputs: &Value, name: &str) -> bool {
     outputs.as_object().is_some_and(|rows| {
         rows.iter().any(|(key, row)| {
@@ -434,10 +452,17 @@ fn has_other_active_output(outputs: &Value, name: &str) -> bool {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SetupPolicy {
+    OnDemand,
+    ManagePreloaded,
+}
+
 pub async fn ensure_mode(
     root: &Path,
     confirmed: bool,
     mode: Option<DisplayMode>,
+    policy: SetupPolicy,
     stop: &Stop,
     on_owned: impl FnOnce(OwnedOutput),
 ) -> Result<Value> {
@@ -446,10 +471,16 @@ pub async fn ensure_mode(
     let _lock = CreationLock::acquire()?;
     phase("正在检查现有 VKMS 输出…");
     let rows = scan(root, stop).await?;
-    if mode.is_some() {
+    if mode.is_some() || policy == SetupPolicy::ManagePreloaded {
         ensure!(rows.len() <= 1, "检测到多个 VKMS 连接器，拒绝自动选择");
     }
     if let Some(active) = rows.iter().find(|r| r["active"] == true) {
+        if policy == SetupPolicy::ManagePreloaded {
+            on_owned(OwnedOutput {
+                identity: connector_identity(active)?,
+                target: active.clone(),
+            });
+        }
         if let Some(mode) = mode {
             let name = verify_connector_name(active, Path::new(DRM_ROOT))?;
             if !mode_matches(&niri_outputs(stop).await?[&name], mode, true)
@@ -465,6 +496,10 @@ pub async fn ensure_mode(
     niri_outputs(stop).await?;
     let loaded_here = rows.is_empty() && !Path::new("/sys/module/vkms").try_exists()?;
     if loaded_here {
+        ensure!(
+            policy == SetupPolicy::OnDemand,
+            "VKMS 尚未预载，请由管理员加载或配置开机加载"
+        );
         phase("请在系统授权窗口允许加载 VKMS；面板不会以 root 运行…");
         let modprobe = ["/usr/sbin/modprobe", "/usr/bin/modprobe"]
             .into_iter()
@@ -502,7 +537,10 @@ pub async fn ensure_mode(
     let name = verify_connector_name(&target, Path::new(DRM_ROOT))?;
     let outputs = niri_outputs(stop).await?;
     ensure!(outputs.get(&name).is_some(), "VKMS 输出已消失");
-    if loaded_here || outputs[&name]["current_mode"].is_null() {
+    if policy == SetupPolicy::ManagePreloaded
+        || loaded_here
+        || outputs[&name]["current_mode"].is_null()
+    {
         on_owned(OwnedOutput {
             identity: connector_identity(&target)?,
             target: target.clone(),
@@ -616,6 +654,7 @@ mod tests {
             Path::new("/does-not-exist"),
             false,
             None,
+            SetupPolicy::OnDemand,
             &Stop::default(),
             |_| panic!("no ownership without consent"),
         )
