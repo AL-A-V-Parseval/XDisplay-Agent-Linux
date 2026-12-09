@@ -7,15 +7,46 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import re
 import signal
 import subprocess
+import tempfile
 import threading
 
 ROOT = Path(__file__).resolve().parent
 OUTPUT_RESOLUTIONS = ('1024x768', '1600x1200', '1920x1080', '2360x1640')
 OUTPUT_SCALES = ('1', '1.25', '1.5', '1.75', '2')
+
+
+def startup_preference_path():
+    base = Path(os.environ.get('XDG_CONFIG_HOME', ''))
+    if not base.is_absolute():
+        base = Path.home() / '.config'
+    return base / 'xdisplay-agent-linux' / 'silent-start'
+
+
+def read_silent_start(path):
+    try:
+        with path.open('rb') as preference:
+            return preference.read(3) == b'1\n'
+    except OSError:
+        return False
+
+
+def write_silent_start(path, enabled):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    name = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
+            name = Path(temporary.name)
+            temporary.write(b'1\n' if enabled else b'0\n')
+        name.replace(path)
+        name = None
+    finally:
+        if name is not None:
+            name.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)

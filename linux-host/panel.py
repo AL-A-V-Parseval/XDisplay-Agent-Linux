@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native GTK4/libadwaita control panel. No device action until a button is used."""
+"""Native GTK4/libadwaita control panel for automatic USB connections."""
 from __future__ import annotations
 import argparse
 from collections import deque
@@ -12,7 +12,8 @@ import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Adw, Gio, GLib, Gtk
-from panel_model import OUTPUT_RESOLUTIONS, OUTPUT_SCALES, PanelController, SessionSettings
+from panel_model import (OUTPUT_RESOLUTIONS, OUTPUT_SCALES, PanelController, SessionSettings,
+                         read_silent_start, startup_preference_path, write_silent_start)
 from panel_tray import PanelTray
 
 TRANSPORTS = ('socket', 'socket-direct')
@@ -43,6 +44,9 @@ class PanelWindow(Adw.ApplicationWindow):
         self.closing = False
         self.confirming = False
         self.auto_active = False
+        self.initial_auto = not preview and self.diagnostic_dir is None
+        self.startup_hidden = self.initial_auto and application.silent_start
+        self.startup_timer = 0
         self.tray = None
         self.tray_reason = '正在检查系统托盘…'
         self.had_error = False
@@ -54,7 +58,7 @@ class PanelWindow(Adw.ApplicationWindow):
 
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
-        header.set_title_widget(Adw.WindowTitle(title='Wired Display', subtitle='GTK 前端 · Rust 后端'))
+        header.set_title_widget(Adw.WindowTitle(title='Wired Display'))
         toolbar.add_top_bar(header)
         scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         clamp = Adw.Clamp(maximum_size=620, tightening_threshold=480)
@@ -72,33 +76,37 @@ class PanelWindow(Adw.ApplicationWindow):
         self.status = Gtk.Label(label='将 iPad 作为独立显示器')
         self.status.add_css_class('title-1')
         hero.append(self.status)
-        self.description = Gtk.Label(label='先检查设备；缺少虚拟输出时可创建／启用，再开始有界传屏测试。',
+        self.description = Gtk.Label(label='托盘就绪后自动等待 USB iPad。请打开 iPad 上的 Wired XDisplay App。',
                                      wrap=True, justify=Gtk.Justification.CENTER)
         self.description.add_css_class('dim-label')
         hero.append(self.description)
-        actions = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER, margin_top=8)
-        self.refresh = Gtk.Button(label='检查设备')
-        self.refresh.connect('clicked', self.discover)
-        self.start_button = Gtk.Button(label='开始测试')
-        self.start_button.add_css_class('suggested-action')
-        self.start_button.set_sensitive(False)
-        self.start_button.connect('clicked', self.confirm_start)
-        self.stop_button = Gtk.Button(label='停止')
-        self.stop_button.set_sensitive(False)
-        self.stop_button.connect('clicked', self.stop)
-        for button in (self.refresh, self.start_button, self.stop_button):
-            actions.append(button)
-        hero.append(actions)
+        if self.diagnostic_dir is not None:
+            self.description.set_label('诊断模式：先检查设备，再手动开始一次有界测试。')
+            actions = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER, margin_top=8)
+            self.refresh = Gtk.Button(label='检查设备')
+            self.refresh.connect('clicked', self.discover)
+            self.start_button = Gtk.Button(label='开始测试')
+            self.start_button.connect('clicked', self.confirm_start)
+            self.stop_button = Gtk.Button(label='停止')
+            self.stop_button.connect('clicked', self.stop)
+            for button in (self.refresh, self.start_button, self.stop_button):
+                actions.append(button)
+            hero.append(actions)
         content.append(hero)
 
-        if not preview and self.diagnostic_dir is None:
+        if self.diagnostic_dir is None:
             automation = Adw.PreferencesGroup(title='自动连接',
-                description='经确认后自动识别 USB iPad、配置 VKMS 并持续传屏。关闭窗口会收起到托盘。')
+                description='启动后自动等待 USB iPad；可随时暂停，关闭窗口会收起到托盘。')
             self.auto_row = Adw.ActionRow(title='USB iPad · Socket · Q85 · 60 fps')
             self.auto_button = Gtk.Button(label='启用自动连接', valign=Gtk.Align.CENTER)
             self.auto_button.connect('clicked', self.toggle_auto)
             self.auto_row.add_suffix(self.auto_button)
             automation.add(self.auto_row)
+            self.silent_start = Adw.SwitchRow(title='静默启动',
+                subtitle='下次启动只显示托盘图标，也适用于已设置的登录自启动。')
+            self.silent_start.set_active(application.silent_start)
+            self.silent_start.connect('notify::active', self.save_silent_start)
+            automation.add(self.silent_start)
             self.manage_output = Adw.SwitchRow(title='随 USB 连接启停 VKMS 输出',
                 subtitle='需预载 VKMS。自动连接运行时接管唯一虚拟屏，不卸载模块。')
             automation.add(self.manage_output)
@@ -116,10 +124,11 @@ class PanelWindow(Adw.ApplicationWindow):
         self.output_row = self.combo('虚拟输出', ['尚未检查'])
         devices.add(self.device_row)
         devices.add(self.output_row)
-        content.append(devices)
+        if self.diagnostic_dir is not None:
+            content.append(devices)
 
         virtual = Adw.PreferencesGroup(title='虚拟输出设置',
-            description='手动应用到选中的 VKMS 输出；自动连接使用这里的分辨率和缩放。设置不写入开机配置。')
+            description='自动连接使用这里的分辨率和缩放。暂停后可调整，下次连接生效。')
         virtual_row = Adw.ActionRow(title='VKMS 独立显示器',
             subtitle='新输出：2360 × 1640 · 60 Hz · 缩放 1.5；已有输出保持原设置。')
         self.create_output_button = Gtk.Button(label='创建／启用')
@@ -137,6 +146,7 @@ class PanelWindow(Adw.ApplicationWindow):
         apply_row.add_suffix(self.apply_output_button)
         for row in (self.resolution, self.output_scale, apply_row):
             virtual.add(row)
+        apply_row.set_visible(False)
         content.append(virtual)
 
         settings = Adw.PreferencesGroup(title='手动测试画面', description='JPEG · 原始分辨率 · 4:2:0 · 无画面预览')
@@ -146,9 +156,10 @@ class PanelWindow(Adw.ApplicationWindow):
         self.transport.set_subtitle('手动测试默认使用 Socket；一次性诊断要求 Socket Direct。')
         for row in (self.quality, self.rate, self.transport):
             settings.add(row)
-        content.append(settings)
+        if self.diagnostic_dir is not None:
+            content.append(settings)
 
-        inputs = Adw.PreferencesGroup(title='iPad 输入', description='适用于手动测试和自动连接。')
+        inputs = Adw.PreferencesGroup(title='iPad 输入', description='自动连接使用此设置。')
         self.single_touch = Adw.SwitchRow(title='单点触控（实验性）',
             subtitle='仅支持 Virtual-1：可点按、左键拖动；先点一下目标，再用双指滚动。')
         self.single_touch.set_active(self.diagnostic_dir is None)
@@ -170,7 +181,8 @@ class PanelWindow(Adw.ApplicationWindow):
         self.elevate.set_active(True)
         advanced.add(self.elevate)
         limit = Adw.ActionRow(title='开发版有界测试', subtitle='每次最多 300 帧或 15 秒会话；准备及清理时间另计。')
-        advanced.add(limit)
+        if self.diagnostic_dir is not None:
+            advanced.add(limit)
         self.details = Adw.ExpanderRow(title='操作记录', subtitle='仅保留本次操作状态，不保存画面或设备序列号。')
         self.log_label = Gtk.Label(label='尚未执行任何设备操作。', xalign=0, wrap=True,
                                    selectable=True, margin_top=8, margin_bottom=12,
@@ -179,7 +191,7 @@ class PanelWindow(Adw.ApplicationWindow):
         self.details.add_row(self.log_label)
         advanced.add(self.details)
         content.append(advanced)
-        foot = Gtk.Label(label='仅在明确确认后启动传屏或修改显示设置；不会随登录自动运行。', wrap=True)
+        foot = Gtk.Label(label='静默启动只隐藏窗口，不跳过系统授权。设置可在暂停自动连接后调整。', wrap=True)
         foot.add_css_class('caption')
         foot.add_css_class('dim-label')
         content.append(foot)
@@ -197,9 +209,7 @@ class PanelWindow(Adw.ApplicationWindow):
             self.apply_inventory({'devices': [{'device_id': 1}], 'outputs': [
                 {'device': '/dev/dri/card2', 'connector': 54, 'width': 2360, 'height': 1640}],
                 'warnings': []}, preview=True)
-            self.refresh.set_sensitive(False)
-            self.start_button.set_sensitive(False)
-        if self.auto_button is not None:
+        if self.auto_button is not None and not preview:
             try:
                 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
             except GLib.Error as error:
@@ -236,7 +246,8 @@ class PanelWindow(Adw.ApplicationWindow):
         for row in (self.device_row, self.output_row, self.quality, self.rate, self.transport, self.elevate):
             row.set_sensitive(not busy)
         self.single_touch.set_sensitive(not busy and not self.preview and self.diagnostic_dir is None)
-        self.refresh.set_sensitive(not busy and not self.preview)
+        if self.diagnostic_dir is not None:
+            self.refresh.set_sensitive(not busy)
         self.create_output_button.set_sensitive(not busy and not self.preview and self.diagnostic_dir is None)
         has_output = self.output_row.get_selected() < len(self.outputs)
         can_configure = not busy and not self.preview and self.diagnostic_dir is None
@@ -244,11 +255,13 @@ class PanelWindow(Adw.ApplicationWindow):
             widget.set_sensitive(can_configure)
         self.apply_output_button.set_sensitive(can_configure and has_output)
         ready = self.device_row.get_selected() < len(self.devices) and has_output
-        self.start_button.set_sensitive(not busy and ready and not self.preview and not self.diagnostic_used)
-        self.stop_button.set_sensitive(self.controller.busy and not self.auto_active and not self.controller.stop_requested)
+        if self.diagnostic_dir is not None:
+            self.start_button.set_sensitive(not busy and ready and not self.diagnostic_used)
+            self.stop_button.set_sensitive(self.controller.busy and not self.controller.stop_requested)
         if self.auto_button is not None:
-            self.manage_output.set_sensitive(not busy)
-            self.boot_help.set_sensitive(not busy)
+            self.manage_output.set_sensitive(not busy and not self.preview)
+            self.boot_help.set_sensitive(not busy and not self.preview)
+            self.silent_start.set_sensitive(not self.preview)
             stopping = self.auto_active and self.controller.stop_requested
             can_pause = self.auto_active and not stopping and not self.closing
             can_start = not busy and self.tray is not None and self.tray.ready
@@ -262,14 +275,49 @@ class PanelWindow(Adw.ApplicationWindow):
 
     def tray_changed(self, ready, reason):
         self.tray_reason = reason
-        if not ready and not self.closing:
+        if ready and not self.closing:
+            if self.startup_timer:
+                GLib.source_remove(self.startup_timer)
+                self.startup_timer = 0
+            self.maybe_start_automatically()
+        elif not ready and not self.closing and not self.startup_timer:
             if not self.get_visible():
                 self.present()
             self.pause_auto()
         self.update_controls()
 
+    def save_silent_start(self, row, _property):
+        if self.preview:
+            return
+        app = self.get_application()
+        enabled = row.get_active()
+        if enabled == app.silent_start:
+            return
+        try:
+            write_silent_start(app.startup_pref, enabled)
+        except OSError as error:
+            row.set_active(app.silent_start)
+            self.log(f'无法保存启动设置：{error.strerror}')
+            return
+        app.silent_start = enabled
+        row.set_subtitle('下次启动只显示托盘图标。' if enabled else '下次启动显示面板窗口。')
+
+    def startup_fallback(self):
+        self.startup_timer = 0
+        if not self.closing and (self.tray is None or not self.tray.ready):
+            self.startup_hidden = False
+            self.present()
+        return GLib.SOURCE_REMOVE
+
+    def maybe_start_automatically(self):
+        if (self.initial_auto and self.tray is not None and self.tray.ready
+                and not self.controller.busy and not self.confirming and not self.closing):
+            self.initial_auto = False  # Only once, never override a user's pause.
+            self.start_auto_now()
+
     def show_panel(self):
         if not self.closing:
+            self.startup_hidden = False
             self.present()
 
     def pause_auto(self):
@@ -280,10 +328,10 @@ class PanelWindow(Adw.ApplicationWindow):
         if self.auto_active:
             self.pause_auto()
         else:
-            self.confirm_auto()
+            self.start_auto_now()
 
     def show_boot_help(self, *_):
-        if self.controller.busy or self.auto_active or self.confirming or self.closing:
+        if self.preview or self.controller.busy or self.auto_active or self.confirming or self.closing:
             return
         self.confirming = True
         self.update_controls()
@@ -309,7 +357,7 @@ class PanelWindow(Adw.ApplicationWindow):
 
         dialog.choose(self, None, answered)
 
-    def confirm_auto(self):
+    def start_auto_now(self):
         if (self.auto_button is None or self.tray is None or not self.tray.ready
                 or self.controller.busy or self.confirming or self.closing or self.auto_active):
             return
@@ -318,38 +366,22 @@ class PanelWindow(Adw.ApplicationWindow):
         elevate = self.elevate.get_active()
         single_touch = self.single_touch.get_active()
         manage_output = self.manage_output.get_active()
-        self.confirming = True
+        try:
+            self.controller.start_auto(resolution, scale, elevate=elevate,
+                                       single_touch=single_touch, manage_output=manage_output)
+            self.initial_auto = False
+            self.auto_active = True
+            self.had_error = False
+            self.clean = False
+            self.status.set_label('正在启用自动连接')
+            self.description.set_label('等待 USB iPad 和接收 App。')
+            self.reset_metrics()
+        except (OSError, ValueError, RuntimeError) as error:
+            self.status.set_label('无法启用自动连接')
+            self.description.set_label(str(error))
+            self.log(str(error))
+            self.show_panel()
         self.update_controls()
-        dialog = Gtk.AlertDialog(message='启用自动连接？',
-            detail=f'检测到单一 USB 设备且可连接 iPad App 时，将临时配置独立 VKMS 输出为 {resolution.replace("x", "×")}、'
-                   f'60 Hz、缩放 {scale}×，并在 iPad App 就绪后持续传屏。'
-                   '\n\n仅使用 Socket · Q85 · 60 fps；不采集物理屏幕，不保存画面。'
-                   f'\n单点触控：{"开启（仅 Virtual-1，点按、左键拖动和滚动）" if single_touch else "关闭"}。'
-                   '\n关闭窗口只会收起到托盘。请用托盘或控制面板暂停或退出。'
-                   + ('\n将接管唯一 VKMS 输出：无 USB 时关闭，App 可连接时启用；不请求模块加载授权。' if manage_output
-                      else '\n若 VKMS 未加载，系统可能请求模块加载授权。')
-                   + ('\n读取器也可能请求临时授权。' if elevate else ''),
-            buttons=['取消', '启用'], cancel_button=0, default_button=0)
-
-        def answered(obj, result):
-            self.confirming = False
-            try:
-                if obj.choose_finish(result) == 1 and not self.closing and self.tray.ready:
-                    self.controller.start_auto(resolution, scale, elevate=elevate,
-                                               single_touch=single_touch, manage_output=manage_output)
-                    self.auto_active = True
-                    self.had_error = False
-                    self.clean = False
-                    self.status.set_label('正在启用自动连接')
-                    self.description.set_label('启动本次自动连接会话。')
-                    self.reset_metrics()
-            except GLib.Error:
-                pass
-            except (OSError, ValueError, RuntimeError) as error:
-                self.log(str(error))
-            self.update_controls()
-
-        dialog.choose(self, None, answered)
 
     def reset_metrics(self):
         self.fps_label.set_label('— fps')
@@ -452,6 +484,8 @@ class PanelWindow(Adw.ApplicationWindow):
         dialog.choose(self, None, answered)
 
     def confirm_start(self, *_):
+        if self.diagnostic_dir is None:
+            return
         if self.preview or self.controller.busy or self.auto_active or self.confirming or self.closing or self.diagnostic_used:
             return
         try:
@@ -602,6 +636,7 @@ class PanelWindow(Adw.ApplicationWindow):
                     self.status.set_label('后端异常退出')
                     self.description.set_label('退出并不代表所有权限子进程已清理，请检查终端与系统授权状态。')
         self.update_controls()
+        self.maybe_start_automatically()
         if self.closing and not busy and not self.controller.busy:
             if not self.quit_cleanup_attempted and self.begin_output_cleanup():
                 return GLib.SOURCE_CONTINUE
@@ -637,6 +672,9 @@ class PanelWindow(Adw.ApplicationWindow):
             GLib.source_remove(self.timer)
 
     def finish_quit(self):
+        if self.startup_timer:
+            GLib.source_remove(self.startup_timer)
+            self.startup_timer = 0
         if self.tray is not None:
             self.tray.close()
         self.get_application().quit()
@@ -658,11 +696,20 @@ class PanelApplication(Adw.Application):
         super().__init__(application_id='io.github.wired_display.ControlPanel', flags=flags)
         self.preview = preview
         self.diagnostic_dir = diagnostic_dir
+        self.startup_pref = startup_preference_path()
+        self.silent_start = not preview and diagnostic_dir is None and read_silent_start(self.startup_pref)
 
     def do_activate(self):
         windows = self.get_windows()
-        window = windows[0] if windows else PanelWindow(self, preview=self.preview)
-        window.show_panel()
+        if windows:
+            windows[0].show_panel()
+            return
+        window = PanelWindow(self, preview=self.preview)
+        if window.startup_hidden and window.tray is not None:
+            if not window.tray.ready:
+                window.startup_timer = GLib.timeout_add_seconds(5, window.startup_fallback)
+        else:
+            window.show_panel()
 
     def do_startup(self):
         Adw.Application.do_startup(self)

@@ -1,11 +1,13 @@
 """Offline GTK controller regressions. Never probe or capture real devices."""
 import dataclasses
+from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import threading
 import unittest
 from unittest.mock import patch
 
-from panel_model import EventMailbox, PanelController, SessionSettings
+from panel_model import EventMailbox, PanelController, SessionSettings, read_silent_start, write_silent_start
 
 
 def settings(**kw):
@@ -13,6 +15,19 @@ def settings(**kw):
 
 
 class SettingsTests(unittest.TestCase):
+    def test_silent_start_is_persistent_and_off_when_missing_or_invalid(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'settings' / 'silent-start'
+            self.assertFalse(read_silent_start(path))
+            write_silent_start(path, True)
+            self.assertTrue(read_silent_start(path))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            write_silent_start(path, False)
+            self.assertFalse(read_silent_start(path))
+            path.write_bytes(b'1\nextra')
+            self.assertFalse(read_silent_start(path))
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_defaults_are_bounded_jpeg_only(self):
         args = settings().arguments()
         self.assertNotIn('--elevate', args)

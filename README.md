@@ -29,12 +29,12 @@ make
 The build writes executable files only inside the checkout. Do not launch the panel or Rust backend with `sudo`.
 
 1. Open Wired XDisplay on the iPad and connect it by USB.
-2. Choose a virtual-output resolution and scale in the panel, then confirm automatic connection. The selected resolution must match the app's negotiated dimensions.
+2. The panel starts automatic connection once the tray host is ready. To change resolution, scale, or input settings, pause the session, change the values, and resume automatic connection. The selected resolution must match the app's negotiated dimensions.
 3. Close the window to keep the session in the tray. Use the tray menu to reopen, pause, or quit. If the cable is unplugged, the backend releases its capture and encoding resources before waiting for reconnection.
 
-With a working tray host, closing the window hides it even when idle; use Quit in the tray menu or Ctrl+Q to exit. Without a tray host, closing the window exits normally. The panel allows temporary VKMS reader authorization by default, but checks ordinary-user framebuffer access first. Only a valid selected VKMS framebuffer whose handle is withheld triggers Polkit; other probe errors fail without elevating. You can turn the fallback off.
+With a working tray host, closing the window hides it even when idle; use Quit in the tray menu or Ctrl+Q to exit. **静默启动** remembers whether to show just the tray icon on the next startup, including starts from an existing desktop autostart entry. It does not create a login autostart entry or suppress system authorization. Without a tray host the window remains accessible, automatic connection does not start, and closing the window exits normally. The panel allows temporary VKMS reader authorization by default, but checks ordinary-user framebuffer access first. Only a valid selected VKMS framebuffer whose handle is withheld triggers Polkit; other probe errors fail without elevating. You can turn the fallback off.
 
-Manual mode can discover an existing VKMS output and run a bounded stream. By default, the panel and automatic mode only clean up outputs they enabled. The kernel module is not unloaded, and the last active desktop display is protected. The host rejects ambiguous USB or VKMS targets and does not install a service or configure login autostart.
+Bounded manual streams remain available in the backend CLI and the explicit diagnostic window. By default, the panel and automatic mode only clean up outputs they enabled. The kernel module is not unloaded, and the last active desktop display is protected. The host rejects ambiguous USB or VKMS targets and does not install a service or configure login autostart.
 
 ## Optional VKMS boot preload and USB-managed output
 

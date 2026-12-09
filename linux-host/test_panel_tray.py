@@ -154,7 +154,8 @@ def exercise_gtk_lifecycle():
     # This process runs on a private X server and D-Bus, with no native backend.
     from panel import PanelApplication, PanelWindow
 
-    app = PanelApplication()
+    with patch('panel.read_silent_start', return_value=False):
+        app = PanelApplication()
     assert app.register(None)
     app.activate()
     window = app.get_windows()[0]
@@ -175,47 +176,25 @@ def exercise_gtk_lifecycle():
         assert [call.args for call in configure_boot.call_args_list] == [(True,), (False,)]
     assert window.elevate.get_active()
     assert window.single_touch.get_active() and window.single_touch.get_sensitive()
-    window.devices = [{'device_id': 1}]
-    window.outputs = [{'device': '/dev/dri/card2', 'connector': 54}]
-    window.device_row.set_selected(0)
-    window.output_row.set_selected(0)
-    with patch('panel.Gtk.AlertDialog') as alert, patch.object(controller, 'start') as start:
-        dialog = alert.return_value
-        dialog.choose_finish.return_value = 1
-        for enabled in (True, False):
-            window.single_touch.set_active(enabled)
-            window.confirm_start()
-            assert not window.single_touch.get_sensitive()
-            dialog.choose.call_args.args[2](dialog, None)
-            assert start.call_args.args[0].single_touch is enabled
-    window.cleanup_after_child = False
-    window.single_touch.set_active(True)
-    window.tray._set_ready(True, '')
+    for attr in ('refresh', 'start_button', 'stop_button'):
+        assert not hasattr(window, attr)
+    with patch('panel.write_silent_start') as write:
+        window.silent_start.set_active(True)
+        write.assert_called_once_with(app.startup_pref, True)
+        assert app.silent_start and window.get_visible()
+    window.manage_output.set_active(True)
+    with patch.object(controller, 'start_auto') as start:
+        window.tray_changed(False, 'No host')
+        start.assert_not_called()
+        window.tray._set_ready(True, '')
+        window.maybe_start_automatically()
+        start.assert_called_once_with('2360x1640', '1.5', elevate=True, single_touch=True, manage_output=True)
+        assert window.auto_active and not window.single_touch.get_sensitive()
+        assert not window.manage_output.get_sensitive()
     window.close()
     assert not window.get_visible() and not window.closing and not controller.stop_requested
     window.show_panel()
     assert window.get_visible()
-    window.tray._set_ready(False, 'No host')
-    with patch('panel.Gtk.AlertDialog') as alert, patch.object(controller, 'start_auto') as start:
-        window.confirm_auto()
-        alert.assert_not_called()
-        window.tray._set_ready(True, '')
-        window.confirm_auto()
-        dialog = alert.return_value
-        answer = dialog.choose.call_args.args[2]
-        dialog.choose_finish.return_value = 1
-        window.tray._set_ready(False, 'No host')
-        answer(dialog, None)
-        start.assert_not_called()
-        window.tray._set_ready(True, '')
-        window.manage_output.set_active(True)
-        window.confirm_auto()
-        answer = dialog.choose.call_args.args[2]
-        answer(dialog, None)
-        start.assert_called_once_with('2360x1640', '1.5', elevate=True, single_touch=True, manage_output=True)
-        assert not window.single_touch.get_sensitive()
-        assert not window.manage_output.get_sensitive()
-
     controller.busy = True
     window.close()
     assert not window.get_visible() and not controller.stop_requested
@@ -230,6 +209,9 @@ def exercise_gtk_lifecycle():
     controller.mailbox.put({'event': 'process_exit', 'code': 0})
     window.poll()
     assert not window.auto_active and window.get_visible() and not window.auto_button.get_sensitive()
+    with patch.object(controller, 'start_auto') as start:
+        window.tray._set_ready(True, '')
+        start.assert_not_called()
 
     # Tray Pause must not make the panel exit; explicit quit must await child cleanup.
     window.auto_active = True
@@ -243,6 +225,35 @@ def exercise_gtk_lifecycle():
     controller.mailbox.put({'event': 'cleanup', 'complete': True})
     controller.mailbox.put({'event': 'process_exit', 'code': 0})
     assert window.poll() == GLib.SOURCE_REMOVE and not app.get_windows()
+
+    with patch('panel.read_silent_start', return_value=True):
+        app = PanelApplication()
+    app.set_application_id('io.github.wired_display.SilentFixture')
+    assert app.register(None)
+    app.activate()
+    window = app.get_windows()[0]
+    assert not window.get_visible() and window.startup_timer
+    window.tray_changed(False, 'No host')
+    assert not window.get_visible()
+    GLib.source_remove(window.startup_timer)
+    window.startup_fallback()
+    assert window.get_visible()
+    window.request_quit()
+
+    with patch('panel.read_silent_start', return_value=True):
+        app = PanelApplication()
+    app.set_application_id('io.github.wired_display.SilentReadyFixture')
+    assert app.register(None)
+    app.activate()
+    window = app.get_windows()[0]
+    with patch.object(window.controller, 'start_auto') as start:
+        window.tray._set_ready(True, '')
+        start.assert_called_once()
+        assert window.auto_active and not window.get_visible() and not window.startup_timer
+        app.activate()
+        assert window.get_visible()
+        start.assert_called_once()
+    window.request_quit()
 
     # Manual streaming cleanup and idle explicit quit both wait for the owned output.
     for quitting in (False, True):
@@ -281,7 +292,11 @@ def exercise_gtk_lifecycle():
         app.set_application_id('io.github.wired_display.Fixture' + ('Preview' if app.preview else 'Diagnostic'))
         assert app.register(None)
         window = PanelWindow(app, preview=app.preview)
-        assert window.auto_button is None and window.tray is None
+        assert window.tray is None
+        if app.preview:
+            assert not window.auto_button.get_sensitive() and not window.silent_start.get_sensitive()
+        else:
+            assert window.auto_button is None
         assert window.transport.get_selected() == int(app.diagnostic_dir is not None)
         window.request_quit()
 
